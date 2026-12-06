@@ -38,8 +38,7 @@ const app = express()
 app.set('trust proxy', 1)
 const PORT = process.env.PORT || 5000
 
-// Configure CORS with explicit origin matching and credentials support
-const allowedOrigins = [
+const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:5174',
   'http://127.0.0.1:5173',
@@ -48,10 +47,61 @@ const allowedOrigins = [
   'https://meetly-ai-platform.netlify.app'
 ]
 
+/**
+ * Normalizes and validates a single CORS origin string.
+ * Rejects wildcards ('*') and non-http(s) / malformed origins.
+ * Returns normalized `url.origin` (no trailing slash) or null if invalid.
+ */
+export const normalizeCorsOrigin = (rawOrigin) => {
+  if (typeof rawOrigin !== 'string') return null
+  const trimmed = rawOrigin.trim().replace(/\/+$/, '')
+  if (!trimmed || trimmed.includes('*')) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null
+    if (!parsed.origin || parsed.origin === 'null') return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolves the explicit CORS allowlist.
+ * - When CORS_ALLOWED_ORIGINS is configured (non-empty), uses ONLY its valid explicit origins.
+ * - When absent/empty, preserves DEFAULT_ALLOWED_ORIGINS.
+ */
+export const resolveAllowedOrigins = (rawEnvValue = process.env.CORS_ALLOWED_ORIGINS) => {
+  if (typeof rawEnvValue !== 'string' || !rawEnvValue.trim()) {
+    return [...DEFAULT_ALLOWED_ORIGINS]
+  }
+
+  const resolved = new Set()
+  for (const part of rawEnvValue.split(',')) {
+    const normalized = normalizeCorsOrigin(part)
+    if (normalized) {
+      resolved.add(normalized)
+    } else if (part.trim()) {
+      console.warn(`[CORS] Ignoring invalid or wildcard origin entry: "${part.trim()}"`)
+    }
+  }
+  return Array.from(resolved)
+}
+
+export const isOriginAllowed = (origin, allowedList = allowedOrigins) => {
+  if (!origin) return true // Non-browser / same-origin requests without Origin header
+  const normalized = normalizeCorsOrigin(origin)
+  if (!normalized) return false
+  return allowedList.includes(normalized)
+}
+
+// Configure CORS with explicit origin matching and credentials support
+const allowedOrigins = resolveAllowedOrigins()
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (isOriginAllowed(origin, allowedOrigins)) {
         callback(null, true)
       } else {
         callback(new Error('Not allowed by CORS'))
@@ -82,21 +132,29 @@ app.get('/health', (req, res) => {
   })
 })
 
-const httpServer = app.listen(PORT, () => {
-  console.log(`[Meetly AI Backend] server successfully listening on port ${PORT}`)
-  startRetentionCleanup()
-  startRecordingRetentionCleanup()
-})
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 
-// Configure Socket.IO server
-const io = new Server(httpServer, {
-  cors: {
-    origin: allowedOrigins,
-    credentials: true
-  }
-})
-app.set('io', io)
-initMeetingExpirationWorker(io)
+let io = null
+
+if (isMainModule) {
+  const httpServer = app.listen(PORT, () => {
+    console.log(`[Meetly AI Backend] server successfully listening on port ${PORT}`)
+    startRetentionCleanup()
+    startRecordingRetentionCleanup()
+  })
+
+  // Configure Socket.IO server
+  io = new Server(httpServer, {
+    cors: {
+      origin: allowedOrigins,
+      credentials: true
+    }
+  })
+  app.set('io', io)
+  initMeetingExpirationWorker(io)
+}
 
 // Active socket room tracking — multi-tab/multi-socket aware.
 // roomSockets: Map<roomName, Set<socketId>>  — tracks all socket IDs per room (for cleanup trigger)
@@ -437,7 +495,8 @@ const verifySocketMeetingParticipant = async (
   }
 }
 
-io.on('connection', (socket) => {
+if (io) {
+  io.on('connection', (socket) => {
   let currentRoom = null
   let currentUserId = null
 
@@ -1078,3 +1137,4 @@ io.on('connection', (socket) => {
     }
   })
 })
+}
