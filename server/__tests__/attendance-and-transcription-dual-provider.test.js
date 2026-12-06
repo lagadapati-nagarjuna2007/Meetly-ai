@@ -8,6 +8,11 @@ import {
 import { getMeetingTranscriptText } from '../controllers/aiChat.controller.js'
 import { supabase } from '../config/supabase.js'
 import { calculateAttendancePercentage, formatDuration, mergeIntervals } from '../utils/durationHelper.js'
+import {
+  recordParticipantJoin,
+  recordParticipantLeave,
+  resetAttendanceTracking
+} from '../services/attendanceTrackingService.js'
 import { mapRealtimeKitConnectionState } from '../../src/components/meeting/realtimeKitAdapterUtils.js'
 
 describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite', () => {
@@ -57,6 +62,7 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
   }
 
   beforeEach(() => {
+    resetAttendanceTracking()
     mockMeetings.clear()
     mockParticipants.clear()
     mockAttendance.clear()
@@ -264,6 +270,7 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
   })
 
   afterEach(() => {
+    resetAttendanceTracking()
     supabase.from = originalSupabaseFrom
     globalThis.fetch = originalFetch
   })
@@ -295,6 +302,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
   })
 
   it('2. Non-host participant attendance is tracked and persisted correctly', async () => {
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 240000)
+
     const { req, res } = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -334,6 +344,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     assert.equal(hostSubmit.res.getData().skipped, true)
 
     // Submit Participant attendance (recorded successfully)
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 240000)
+
     const partSubmit = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -374,6 +387,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
   })
 
   it('4. Participant with low face presence receives Absent status per formula (<75%)', async () => {
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 60000)
+
     const { req, res } = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -628,6 +644,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     await submitTranscriptChunk(transReq.req, transReq.res)
     assert.equal(transReq.res.getStatusCode(), 200)
 
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 200000)
+
     const attReq = createMockReqRes({
       user: { id: PARTICIPANT_ID },
       body: { meetingId: MEETING_ID, presenceSeconds: 200, meetingDurationSeconds: 250, cameraPermission: true, isFinalSubmit: true }
@@ -649,6 +668,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     mtg.ended_at = meetingEnd
 
     // Session 1: Alice attends for 30 minutes (1800s) and leaves
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 1800000)
+
     const session1 = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -668,6 +690,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     // Alice is away for 10 minutes (no submissions)
 
     // Session 2: Alice rejoins and attends for 20 minutes (1200s), then leaves
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000 + 2400000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 3600000)
+
     const session2 = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -692,6 +717,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
 
   it('14. Refreshing the attendance report is idempotent and never resets saved records', async () => {
     // Seed attendance record
+    recordParticipantJoin(MEETING_ID, PARTICIPANT_ID, 100000)
+    recordParticipantLeave(MEETING_ID, PARTICIPANT_ID, 100000 + 240000)
+
     const attReq = createMockReqRes({
       user: { id: PARTICIPANT_ID, full_name: 'Alice Learner' },
       body: {
@@ -819,6 +847,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     assert.equal(mockAttendance.get(`${MEETING_ID}:${ACTIVE_HOST_ID}`), undefined, 'Active host record must not exist')
 
     // 4. Admitted Participant submission
+    recordParticipantJoin(MEETING_ID, ADMITTED_PART_ID, 100000)
+    recordParticipantLeave(MEETING_ID, ADMITTED_PART_ID, 100000 + 289000)
+
     const partReq = createMockReqRes({
       user: { id: ADMITTED_PART_ID, full_name: 'Dana AdmittedLearner' },
       body: { meetingId: MEETING_ID, presenceSeconds: 289, meetingDurationSeconds: 300, cameraPermission: true, isFinalSubmit: true }
@@ -942,6 +973,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     assert.equal(mockAttendance.get(`${TEST_MEETING_ID}:${TEST_ACTIVE_HOST_ID}`), undefined, 'Active host attendance must not exist')
 
     // Case 4: Admitted participant — attendance accepted
+    recordParticipantJoin(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000)
+    recordParticipantLeave(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000 + 520000)
+
     const c4 = createMockReqRes({
       user: { id: TEST_ADMITTED_PART_ID },
       body: { meetingId: TEST_MEETING_ID, presenceSeconds: 520, meetingDurationSeconds: 600, cameraPermission: true, isFinalSubmit: true }
@@ -998,6 +1032,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
     admittedPart.participant_status = 'disconnected'
 
     // Disconnected state is still recognized as an admitted participant
+    recordParticipantJoin(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000 + 600000)
+    recordParticipantLeave(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000 + 620000)
+
     const disconnSync = createMockReqRes({
       user: { id: TEST_ADMITTED_PART_ID },
       body: { meetingId: TEST_MEETING_ID, presenceSeconds: 20, meetingDurationSeconds: 600 }
@@ -1007,6 +1044,9 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
 
     // Rejoin: status returns to joined and accumulates
     admittedPart.participant_status = 'joined'
+    recordParticipantJoin(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000 + 700000)
+    recordParticipantLeave(TEST_MEETING_ID, TEST_ADMITTED_PART_ID, 100000 + 740000)
+
     const rejoinSync = createMockReqRes({
       user: { id: TEST_ADMITTED_PART_ID },
       body: { meetingId: TEST_MEETING_ID, presenceSeconds: 40, meetingDurationSeconds: 600, isFinalSubmit: true }

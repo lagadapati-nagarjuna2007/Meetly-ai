@@ -1,5 +1,5 @@
 /**
- * Media Preferences & LiveKit Track Synchronization Utilities
+ * Media Preferences Persistence Utilities
  *
  * Persists only boolean device preferences ({ micEnabled, camEnabled }) per authenticated
  * user in browser localStorage. Never stores audio or video data.
@@ -28,8 +28,8 @@ export function normalizeMediaUserId(userId) {
 }
 
 /**
- * Resolves the current authenticated user's ID from AuthContext user, LiveKit localParticipant
- * metadata/identity, or fallback participant resolver.
+ * Resolves the current authenticated user's ID from AuthContext user, local participant
+ * properties, metadata, or fallback participant resolver.
  */
 export function resolveMediaUserId(user, localParticipant, resolveParticipantUserIdFn = null, dbParticipants = []) {
   if (user?.id && typeof user.id === 'string' && user.id.trim()) {
@@ -41,6 +41,9 @@ export function resolveMediaUserId(user, localParticipant, resolveParticipantUse
       return resolved.trim()
     }
   }
+  if (localParticipant?.customParticipantId && typeof localParticipant.customParticipantId === 'string' && localParticipant.customParticipantId.trim()) {
+    return localParticipant.customParticipantId.trim()
+  }
   if (localParticipant?.metadata) {
     try {
       const meta = typeof localParticipant.metadata === 'string'
@@ -50,6 +53,9 @@ export function resolveMediaUserId(user, localParticipant, resolveParticipantUse
         return meta.userId.trim()
       }
     } catch (_) {}
+  }
+  if (localParticipant?.id && typeof localParticipant.id === 'string' && localParticipant.id.trim()) {
+    return localParticipant.id.trim()
   }
   if (localParticipant?.identity && typeof localParticipant.identity === 'string' && localParticipant.identity.trim()) {
     return localParticipant.identity.trim()
@@ -124,8 +130,8 @@ export function saveMediaPreference(userId, partialPrefs, storage = getDefaultSt
 }
 
 /**
- * Computes the intended initial microphone and camera states before any hardware or
- * LiveKit tracks are initialized.
+ * Computes the intended initial microphone and camera states before media devices
+ * are initialized.
  */
 export function resolveInitialMediaState({
   userId,
@@ -144,333 +150,4 @@ export function resolveInitialMediaState({
     mutedByHost,
     savedPrefs
   }
-}
-
-/**
- * Inspects the actual LiveKit localParticipant publications and flags to determine
- * whether the microphone and camera tracks are currently active and unmuted.
- */
-export function readActualLiveKitMediaState(
-  localParticipant,
-  cameraSource = 'camera',
-  micSource = 'microphone'
-) {
-  if (!localParticipant) {
-    return { micActive: false, camActive: false }
-  }
-
-  let micActive = false
-  if (typeof localParticipant.getTrackPublication === 'function') {
-    const micPub = localParticipant.getTrackPublication(micSource)
-    if (micPub) {
-      const hasLiveTrack = Boolean(micPub.track) && micPub.track?.readyState !== 'ended'
-      micActive = hasLiveTrack && !micPub.isMuted && Boolean(localParticipant.isMicrophoneEnabled ?? true)
-    } else if (typeof localParticipant.isMicrophoneEnabled === 'boolean') {
-      micActive = localParticipant.isMicrophoneEnabled
-    }
-  } else if (typeof localParticipant.isMicrophoneEnabled === 'boolean') {
-    micActive = localParticipant.isMicrophoneEnabled
-  }
-
-  let camActive = false
-  if (typeof localParticipant.getTrackPublication === 'function') {
-    const camPub = localParticipant.getTrackPublication(cameraSource)
-    if (camPub) {
-      const hasLiveTrack = Boolean(camPub.track) && camPub.track?.readyState !== 'ended'
-      camActive = hasLiveTrack && !camPub.isMuted
-    } else if (typeof localParticipant.isCameraEnabled === 'boolean') {
-      camActive = localParticipant.isCameraEnabled
-    }
-  } else if (typeof localParticipant.isCameraEnabled === 'boolean') {
-    camActive = localParticipant.isCameraEnabled
-  }
-
-  return { micActive: Boolean(micActive), camActive: Boolean(camActive) }
-}
-
-/**
- * Safely unpublishes and stops any existing local camera track on localParticipant.
- */
-export async function unpublishLocalCameraTrack(localParticipant, cameraSource = 'camera') {
-  if (!localParticipant || typeof localParticipant.getTrackPublication !== 'function') {
-    return false
-  }
-  const pub = localParticipant.getTrackPublication(cameraSource)
-  if (pub && pub.track) {
-    const trackToUnpublish = pub.track
-    try {
-      await localParticipant.unpublishTrack(trackToUnpublish, false)
-    } catch (_) {}
-    try {
-      trackToUnpublish.stop?.()
-    } catch (_) {}
-    return true
-  }
-  return false
-}
-
-/**
- * Applies the saved initial media state to LiveKit before enabling local media.
- * Prevents any accidental hardware activation when a device's saved state is OFF.
- */
-export async function applyInitialMediaState({
-  localParticipant,
-  userId,
-  isHost = false,
-  muteAllEnabled = false,
-  storage = getDefaultStorage(),
-  getOrCreatePhysicalTrack,
-  releasePhysicalCameraIfUnneeded,
-  setMeetingCamActive,
-  setCamInitializing,
-  setCamActive,
-  setMicActive,
-  setCamError,
-  getCameraErrorMessage,
-  showToast,
-  wasMutedByHostRef,
-  cameraSource = 'camera',
-  micSource = 'microphone'
-}) {
-  if (!localParticipant) {
-    return { shouldEnableMic: false, shouldEnableCam: false, micActive: false, camActive: false }
-  }
-
-  const { shouldEnableMic, shouldEnableCam, mutedByHost } = resolveInitialMediaState({
-    userId,
-    isHost,
-    muteAllEnabled,
-    storage
-  })
-
-  // 1. Camera initialization (strictly respect shouldEnableCam BEFORE touching hardware)
-  setCamError?.(null)
-  if (!shouldEnableCam) {
-    setMeetingCamActive?.(false)
-    setCamInitializing?.(false)
-    await unpublishLocalCameraTrack(localParticipant, cameraSource)
-    releasePhysicalCameraIfUnneeded?.()
-    setCamActive?.(false)
-  } else {
-    setCamInitializing?.(true)
-    try {
-      setMeetingCamActive?.(true)
-      await unpublishLocalCameraTrack(localParticipant, cameraSource)
-      const physicalTrack = await getOrCreatePhysicalTrack()
-      const livekitTrack = typeof physicalTrack.clone === 'function' ? physicalTrack.clone() : physicalTrack
-      await localParticipant.publishTrack(livekitTrack, {
-        source: cameraSource,
-        simulcast: true
-      })
-      setCamActive?.(true)
-      setCamInitializing?.(false)
-    } catch (err) {
-      setMeetingCamActive?.(false)
-      releasePhysicalCameraIfUnneeded?.()
-      setCamInitializing?.(false)
-      setCamActive?.(false)
-      const errorMsg = typeof getCameraErrorMessage === 'function'
-        ? getCameraErrorMessage(err)
-        : (err?.message || 'Camera error')
-      setCamError?.(errorMsg)
-      showToast?.(errorMsg, 'error')
-    }
-  }
-
-  // 2. Microphone initialization (strictly respect shouldEnableMic BEFORE enabling audio)
-  if (!shouldEnableMic) {
-    if (wasMutedByHostRef) {
-      wasMutedByHostRef.current = Boolean(mutedByHost)
-    }
-    setMicActive?.(false)
-    try {
-      const micPub = typeof localParticipant.getTrackPublication === 'function'
-        ? localParticipant.getTrackPublication(micSource)
-        : null
-      if (localParticipant.isMicrophoneEnabled || (micPub && !micPub.isMuted)) {
-        await localParticipant.setMicrophoneEnabled(false)
-      }
-    } catch (_) {}
-  } else {
-    if (wasMutedByHostRef) {
-      wasMutedByHostRef.current = false
-    }
-    try {
-      await localParticipant.setMicrophoneEnabled(true)
-      setMicActive?.(true)
-    } catch (_) {
-      setMicActive?.(false)
-      showToast?.('Microphone permission denied or unavailable.', 'error')
-    }
-  }
-
-  const actual = readActualLiveKitMediaState(localParticipant, cameraSource, micSource)
-  return {
-    shouldEnableMic,
-    shouldEnableCam,
-    micActive: actual.micActive,
-    camActive: actual.camActive
-  }
-}
-
-/**
- * Toggles ONLY the microphone state and persists the user's microphone preference
- * without altering the camera state or camera preference.
- */
-export async function toggleMicrophoneState({
-  localParticipant,
-  userId,
-  isHost = false,
-  muteAllEnabled = false,
-  currentMicActive = false,
-  storage = getDefaultStorage(),
-  setMicActive,
-  showToast,
-  wasMutedByHostRef
-}) {
-  if (!localParticipant) return currentMicActive
-  if (!isHost && muteAllEnabled) {
-    showToast?.('Microphones are currently locked by the host.', 'warning')
-    return currentMicActive
-  }
-
-  const nextState = !currentMicActive
-  if (wasMutedByHostRef) {
-    wasMutedByHostRef.current = false
-  }
-  saveMediaPreference(userId, { micEnabled: nextState }, storage)
-
-  try {
-    await localParticipant.setMicrophoneEnabled(nextState)
-    setMicActive?.(nextState)
-    showToast?.(nextState ? 'Microphone unmuted' : 'Microphone muted', 'info')
-    return nextState
-  } catch (err) {
-    // Revert preference if enabling failed due to hardware/permission error
-    if (nextState) {
-      saveMediaPreference(userId, { micEnabled: false }, storage)
-      setMicActive?.(false)
-    }
-    showToast?.('Failed to toggle microphone.', 'error')
-    throw err
-  }
-}
-
-/**
- * Toggles ONLY the camera state and persists the user's camera preference
- * without altering the microphone state or microphone preference.
- */
-export async function toggleCameraState({
-  localParticipant,
-  userId,
-  currentCamActive = false,
-  storage = getDefaultStorage(),
-  getOrCreatePhysicalTrack,
-  releasePhysicalCameraIfUnneeded,
-  setMeetingCamActive,
-  setCamInitializing,
-  setCamActive,
-  setCamError,
-  getCameraErrorMessage,
-  showToast,
-  cameraSource = 'camera'
-}) {
-  if (!localParticipant) return currentCamActive
-  const nextState = !currentCamActive
-  saveMediaPreference(userId, { camEnabled: nextState }, storage)
-  setCamError?.(null)
-  setCamInitializing?.(true)
-
-  try {
-    if (nextState) {
-      setMeetingCamActive?.(true)
-      await unpublishLocalCameraTrack(localParticipant, cameraSource)
-      const physicalTrack = await getOrCreatePhysicalTrack()
-      const livekitTrack = typeof physicalTrack.clone === 'function' ? physicalTrack.clone() : physicalTrack
-      await localParticipant.publishTrack(livekitTrack, {
-        source: cameraSource,
-        simulcast: true
-      })
-      setCamActive?.(true)
-      setCamInitializing?.(false)
-      showToast?.('Camera enabled', 'info')
-      return true
-    } else {
-      setMeetingCamActive?.(false)
-      await unpublishLocalCameraTrack(localParticipant, cameraSource)
-      releasePhysicalCameraIfUnneeded?.()
-      setCamActive?.(false)
-      setCamInitializing?.(false)
-      showToast?.('Camera disabled', 'info')
-      return false
-    }
-  } catch (err) {
-    if (nextState) {
-      setMeetingCamActive?.(false)
-      releasePhysicalCameraIfUnneeded?.()
-      saveMediaPreference(userId, { camEnabled: false }, storage)
-      setCamActive?.(false)
-    }
-    setCamInitializing?.(false)
-    const errorMsg = typeof getCameraErrorMessage === 'function'
-      ? getCameraErrorMessage(err)
-      : (err?.message || 'Camera error')
-    setCamError?.(errorMsg)
-    showToast?.(errorMsg, 'error')
-    throw err
-  }
-}
-
-/**
- * Synchronizes React UI states (micActive, camActive) with actual LiveKit localParticipant
- * track states, and optionally enforces saved OFF states (e.g., on RoomEvent.Reconnected).
- */
-export async function syncAndEnforceMediaState({
-  localParticipant,
-  userId,
-  isHost = false,
-  muteAllEnabled = false,
-  storage = getDefaultStorage(),
-  enforceSavedOffState = false,
-  releasePhysicalCameraIfUnneeded,
-  setMeetingCamActive,
-  setMicActive,
-  setCamActive,
-  cameraSource = 'camera',
-  micSource = 'microphone'
-}) {
-  if (!localParticipant) {
-    return { micActive: false, camActive: false }
-  }
-
-  if (enforceSavedOffState) {
-    const { shouldEnableMic, shouldEnableCam } = resolveInitialMediaState({
-      userId,
-      isHost,
-      muteAllEnabled,
-      storage
-    })
-
-    if (!shouldEnableCam) {
-      setMeetingCamActive?.(false)
-      await unpublishLocalCameraTrack(localParticipant, cameraSource)
-      releasePhysicalCameraIfUnneeded?.()
-    }
-
-    if (!shouldEnableMic) {
-      const micPub = typeof localParticipant.getTrackPublication === 'function'
-        ? localParticipant.getTrackPublication(micSource)
-        : null
-      if (localParticipant.isMicrophoneEnabled || (micPub && !micPub.isMuted)) {
-        try {
-          await localParticipant.setMicrophoneEnabled(false)
-        } catch (_) {}
-      }
-    }
-  }
-
-  const actual = readActualLiveKitMediaState(localParticipant, cameraSource, micSource)
-  setMicActive?.(actual.micActive)
-  setCamActive?.(actual.camActive)
-  return actual
 }

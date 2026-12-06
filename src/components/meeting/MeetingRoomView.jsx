@@ -462,14 +462,14 @@ export default function MeetingRoomView({
     }
   }, [meetingData?.enable_ai_attendance, attendanceConsent, attendanceNeedsCameraRef])
 
-  // Synchronize localParticipant name with current user profile name in LiveKit
+  // Synchronize localParticipant name with current user profile name
   useEffect(() => {
     if (!localParticipant) return
     const currentName = (user?.name || user?.full_name || '').trim()
     if (currentName && localParticipant.name !== currentName) {
       console.log(`[Participant Sync] Updating localParticipant name from "${localParticipant.name}" to "${currentName}"`)
       localParticipant.setName(currentName).catch((err) => {
-        console.warn('[Participant Sync] Failed to update localParticipant name via LiveKit:', err)
+        console.warn('[Participant Sync] Failed to update localParticipant name:', err)
       })
     }
   }, [localParticipant, user?.name, user?.full_name])
@@ -1373,7 +1373,7 @@ export default function MeetingRoomView({
               if (vt && vt.readyState >= 2 && vt.videoWidth > 0 && vt.videoHeight > 0) {
                 framesProcessed++
                 const results = detectorRef.current.detectForVideo(vt, timestamp)
-                const faceDetected = results?.detections?.length > 0 || (typeof window !== 'undefined' && Boolean(window.__meetly_simulate_face))
+                const faceDetected = results?.detections?.length > 0
                 const prevState = attendanceStateRef.current
 
                 // ── Face result log (throttled) ──────────────────────────
@@ -1678,7 +1678,7 @@ export default function MeetingRoomView({
     const startRecording = async () => {
       try {
         console.log('[AI Analyzer] Requesting microphone access stream...')
-        // Request dedicated mic stream specifically for recording to prevent interfering with LiveKit / RealtimeKit
+        // Request dedicated mic stream specifically for recording to prevent interfering with RealtimeKit
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
         if (!isTranscriptActiveRef.current) {
           stream.getTracks().forEach(track => track.stop())
@@ -2189,7 +2189,7 @@ export default function MeetingRoomView({
         </div>
       )}
       {/* ── Connection Reconnecting Banner ─────────────────────────────────────
-          Shown only when LiveKit's DefaultReconnectPolicy is actively retrying
+          Shown only when DefaultReconnectPolicy is actively retrying
           (RoomEvent.Reconnecting fired). Dismissed on RoomEvent.Reconnected.
           NOT shown for intentional Leave/End actions (guarded by isIntentionalLeaveRef).
           Non-invasive: top bar only, does not block controls.                     */}

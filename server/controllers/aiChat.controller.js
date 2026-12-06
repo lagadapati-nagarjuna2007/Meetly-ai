@@ -5,7 +5,8 @@ import {
   releaseQuestionQuota,
   completeQuestionReservation,
   incrementRequestCounter,
-  getAIChatResponse
+  getAIChatResponse,
+  getStandaloneAIChatResponse
 } from '../services/aiChat.service.js'
 
 const isUuid = (str) => {
@@ -329,4 +330,86 @@ export const getMeetingTranscriptText = async (req, res) => {
     console.error('[AI Chat Transcript Get Error]:', err)
     return res.status(500).json({ success: false, message: 'Server error retrieving meeting transcript.' })
   }
+}
+
+/**
+ * Handle POST /api/ai-assistant/chat (and /api/meetings/ai-assistant/chat)
+ * Process a standalone AI Assistant question without requiring a meeting transcript or consuming meeting quotas
+ */
+export const handleStandaloneAIChatRequest = async (req, res) => {
+  try {
+    // 1. Verify user authentication
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required to use AI Assistant.'
+      })
+    }
+
+    const { question, messages } = req.body || {}
+
+    // 2. Validate input question
+    if (!question || typeof question !== 'string' || question.trim() === '') {
+      return res.status(400).json({
+        success: false,
+        message: 'Question is required.'
+      })
+    }
+
+    if (question.length > 4000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Question exceeds maximum allowed length of 4000 characters.'
+      })
+    }
+
+    // 3. Call standalone AI service
+    const answer = await getStandaloneAIChatResponse({
+      question: question.trim(),
+      messages: Array.isArray(messages) ? messages : [],
+      user: req.user
+    })
+
+    return res.status(200).json({
+      success: true,
+      answer,
+      timestamp: new Date().toISOString()
+    })
+  } catch (err) {
+    console.error('[Standalone AI Chat Controller Error]:', err.message)
+
+    if (err.message && err.message.includes('AI_CHAT_API_KEY is not configured')) {
+      return res.status(500).json({
+        success: false,
+        message: 'AI Chat is not configured on this server.'
+      })
+    }
+
+    if (err.message && err.message.includes('Rate limit exceeded')) {
+      return res.status(429).json({
+        success: false,
+        message: err.message
+      })
+    }
+
+    if (err.message && err.message.includes('timed out')) {
+      return res.status(504).json({
+        success: false,
+        message: 'AI response timed out. Please try again.'
+      })
+    }
+
+    if (err.message && err.message.includes('Invalid AI Chat')) {
+      return res.status(502).json({
+        success: false,
+        message: err.message
+      })
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: err.message || 'An internal error occurred while processing your question.'
+    })
+  }
+
 }

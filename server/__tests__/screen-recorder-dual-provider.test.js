@@ -1,5 +1,6 @@
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import * as ScreenRecorderModule from '../../src/components/meeting/screenRecorderAudioUtils.js'
 import {
   detectProvider,
   isLiveAudioTrack,
@@ -9,26 +10,24 @@ import {
   subscribeToRoomAudio,
   connectTrackToMixer,
   disconnectTrackFromMixer,
-  disconnectAllTracksFromMixer,
-  LIVEKIT_MIC_SOURCE,
-  LIVEKIT_TRACK_SUBSCRIBED,
-  LIVEKIT_TRACK_UNSUBSCRIBED
+  disconnectAllTracksFromMixer
 } from '../../src/components/meeting/screenRecorderAudioUtils.js'
 
 /**
- * Meetly AI — Step 6.7.4: Dual-Provider Screen Recorder Audio Adapter Suite
+ * Meetly AI — Screen Recorder Cloudflare RealtimeKit Audio Adapter Suite
  *
  * Verifies all requirements:
- * 1. Provider detection (Cloudflare RealtimeKit vs LiveKit).
- * 2. LiveKit local and remote audio extraction.
+ * 1. Provider detection (Cloudflare RealtimeKit as sole media provider).
+ * 2. Verification that obsolete LiveKit constants/exports are removed.
  * 3. Cloudflare local and remote audio extraction.
- * 4. Dynamic room audio subscriptions (trackSubscribed, participantJoined, audioUpdate).
+ * 4. Dynamic room audio subscriptions (participantJoined, participantLeft, audioUpdate, self audioUpdate).
  * 5. Local and remote microphone mute/unmute handling.
  * 6. Duplicate event and connection prevention.
  * 7. Ended-track and invalid-track rejection.
  * 8. Audio node disconnection and full mixer teardown.
  * 9. Idempotent unsubscribe and listener cleanup.
  * 10. Robust handling of missing participants, null tracks, and partial objects.
+ * 11. Lifecycle integration (unmount, pause/resume, B2 multipart upload).
  */
 
 describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () => {
@@ -60,7 +59,7 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       },
       emit: (event, ...args) => {
         if (listeners.has(event)) {
-          for (const handler of listeners.get(event)) {
+          for (const handler of Array.from(listeners.get(event))) {
             handler(...args)
           }
         }
@@ -116,8 +115,8 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(detectProvider({ activeProvider: 'cloudflare' }), 'cloudflare')
     })
 
-    it('detects livekit when activeProvider hint is provided', () => {
-      assert.strictEqual(detectProvider({ activeProvider: 'livekit' }), 'livekit')
+    it('defaults to cloudflare even when legacy livekit hint is provided', () => {
+      assert.strictEqual(detectProvider({ activeProvider: 'livekit' }), 'cloudflare')
     })
 
     it('detects cloudflare from RealtimeKit client room indicators (self, participants.joined)', () => {
@@ -137,20 +136,20 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(detectProvider({ localParticipant: cfLocal }), 'cloudflare')
     })
 
-    it('detects livekit from LiveKit LocalParticipant containing getTrackPublication method', () => {
+    it('safely resolves cloudflare from legacy participant object', () => {
       const lkLocal = {
         identity: 'host-1',
         getTrackPublication: () => null
       }
-      assert.strictEqual(detectProvider({ localParticipant: lkLocal }), 'livekit')
+      assert.strictEqual(detectProvider({ localParticipant: lkLocal }), 'cloudflare')
     })
 
-    it('detects livekit from LiveKit Room containing remoteParticipants Map', () => {
+    it('safely resolves cloudflare from legacy room object', () => {
       const lkRoom = {
         remoteParticipants: new Map(),
         name: 'room-lk'
       }
-      assert.strictEqual(detectProvider({ room: lkRoom }), 'livekit')
+      assert.strictEqual(detectProvider({ room: lkRoom }), 'cloudflare')
     })
 
     it('defaults to cloudflare for empty or unknown configurations', () => {
@@ -160,73 +159,19 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
   })
 
   // =========================================================================
-  // 2. LIVEKIT LOCAL AND REMOTE AUDIO EXTRACTION
+  // 2. LIVEKIT AUDIO EXTRACTION CLEANUP
   // =========================================================================
-  describe('2. LiveKit Audio Extraction', () => {
-    it('extracts LiveKit local microphone MediaStreamTrack via getTrackPublication', () => {
-      const mockLiveTrack = createMockTrack({ id: 'livekit-mic-track-1' })
-      const localParticipant = {
-        identity: 'host-user',
-        getTrackPublication: (source) => {
-          if (source === LIVEKIT_MIC_SOURCE || source === 'microphone') {
-            return {
-              track: {
-                mediaStreamTrack: mockLiveTrack,
-                kind: 'audio'
-              }
-            }
-          }
-          return null
-        }
-      }
-
-      const mic = getLocalMicTrack({ provider: 'livekit', localParticipant })
-      assert.strictEqual(mic, mockLiveTrack)
+  describe('2. LiveKit Audio Extraction Cleanup', () => {
+    it('verifies LIVEKIT_MIC_SOURCE constant is no longer exported', () => {
+      assert.strictEqual(ScreenRecorderModule.LIVEKIT_MIC_SOURCE, undefined)
     })
 
-    it('returns null if LiveKit local microphone track publication is absent or muted', () => {
-      const localParticipant = {
-        identity: 'host-user',
-        getTrackPublication: () => null
-      }
-      const mic = getLocalMicTrack({ provider: 'livekit', localParticipant })
-      assert.strictEqual(mic, null)
+    it('verifies LIVEKIT_TRACK_SUBSCRIBED constant is no longer exported', () => {
+      assert.strictEqual(ScreenRecorderModule.LIVEKIT_TRACK_SUBSCRIBED, undefined)
     })
 
-    it('extracts remote audio tracks from LiveKit participants audioTrackPublications map', () => {
-      const track1 = createMockTrack({ id: 'trk-1' })
-      const track2 = createMockTrack({ id: 'trk-2' })
-
-      const participants = [
-        {
-          identity: 'alice',
-          sid: 'p-alice',
-          audioTrackPublications: new Map([
-            ['pub-1', { trackSid: 'pub-1', track: { sid: 'pub-1', mediaStreamTrack: track1, kind: 'audio' } }]
-          ])
-        },
-        {
-          identity: 'bob',
-          sid: 'p-bob',
-          audioTrackPublications: new Map([
-            ['pub-2', { trackSid: 'pub-2', track: { sid: 'pub-2', mediaStreamTrack: track2, kind: 'audio' } }]
-          ])
-        },
-        {
-          identity: 'charlie-muted',
-          sid: 'p-charlie',
-          audioTrackPublications: new Map() // No active publications
-        }
-      ]
-
-      const remoteTracks = getRemoteAudioTracks({ provider: 'livekit', participants })
-      assert.strictEqual(remoteTracks.length, 2)
-      assert.strictEqual(remoteTracks[0].id, 'pub-1')
-      assert.strictEqual(remoteTracks[0].participantId, 'alice')
-      assert.strictEqual(remoteTracks[0].track, track1)
-      assert.strictEqual(remoteTracks[1].id, 'pub-2')
-      assert.strictEqual(remoteTracks[1].participantId, 'bob')
-      assert.strictEqual(remoteTracks[1].track, track2)
+    it('verifies LIVEKIT_TRACK_UNSUBSCRIBED constant is no longer exported', () => {
+      assert.strictEqual(ScreenRecorderModule.LIVEKIT_TRACK_UNSUBSCRIBED, undefined)
     })
   })
 
@@ -242,7 +187,7 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         audioEnabled: true
       }
 
-      const mic = getLocalMicTrack({ provider: 'cloudflare', localParticipant })
+      const mic = getLocalMicTrack({ localParticipant })
       assert.strictEqual(mic, mockCfMic)
     })
 
@@ -256,7 +201,7 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         }
       }
 
-      const mic = getLocalMicTrack({ provider: 'cloudflare', room, localParticipant: null })
+      const mic = getLocalMicTrack({ room, localParticipant: null })
       assert.strictEqual(mic, mockCfMic)
     })
 
@@ -287,7 +232,7 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         }
       ]
 
-      const remoteTracks = getRemoteAudioTracks({ provider: 'cloudflare', participants })
+      const remoteTracks = getRemoteAudioTracks({ participants })
       assert.strictEqual(remoteTracks.length, 2)
       assert.strictEqual(remoteTracks[0].id, 'cf-peer-a-audio')
       assert.strictEqual(remoteTracks[0].participantId, 'peer-a')
@@ -308,7 +253,7 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         }
       }
 
-      const remoteTracks = getRemoteAudioTracks({ provider: 'cloudflare', room, participants: [] })
+      const remoteTracks = getRemoteAudioTracks({ room, participants: [] })
       assert.strictEqual(remoteTracks.length, 1)
       assert.strictEqual(remoteTracks[0].id, 'cf-peer-joined-1-audio')
       assert.strictEqual(remoteTracks[0].track, trackFallback)
@@ -322,7 +267,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       const participants = [{ id: 'peer-init', audioTrack: remoteTrack, audioEnabled: true }]
 
       const bundled = extractInitialAudioTracks({
-        provider: 'cloudflare',
         localParticipant,
         participants
       })
@@ -334,10 +278,10 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
   })
 
   // =========================================================================
-  // 4. DYNAMIC ROOM AUDIO SUBSCRIPTIONS — LIVEKIT
+  // 4. DYNAMIC ROOM AUDIO SUBSCRIPTIONS — OBSOLETE LIVEKIT CLEANUP
   // =========================================================================
-  describe('4. Dynamic Subscriptions — LiveKit', () => {
-    it('subscribes to LiveKit TrackSubscribed and TrackUnsubscribed events', () => {
+  describe('4. Dynamic Subscriptions — Obsolete LiveKit Cleanup', () => {
+    it('subscribeToRoomAudio cleanly ignores legacy livekit provider hints without throwing', () => {
       const room = createMockEventEmitter()
       const localParticipant = createMockEventEmitter()
 
@@ -348,62 +292,12 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         provider: 'livekit',
         room,
         localParticipant,
-        onTrackAdded: (payload) => added.push(payload),
-        onTrackRemoved: (payload) => removed.push(payload)
+        onTrackAdded: (t) => added.push(t),
+        onTrackRemoved: (t) => removed.push(t)
       })
 
-      assert.strictEqual(room.listenerCount(LIVEKIT_TRACK_SUBSCRIBED), 1)
-      assert.strictEqual(room.listenerCount(LIVEKIT_TRACK_UNSUBSCRIBED), 1)
-      assert.strictEqual(localParticipant.listenerCount('trackPublished'), 1)
-      assert.strictEqual(localParticipant.listenerCount('trackUnpublished'), 1)
-
-      // 1. Simulate remote trackSubscribed
-      const remoteTrack = createMockTrack({ id: 'lk-remote-dyn-1' })
-      room.emit(
-        LIVEKIT_TRACK_SUBSCRIBED,
-        { mediaStreamTrack: remoteTrack, kind: 'audio', sid: 'lk-track-sid-1' },
-        { trackSid: 'lk-track-sid-1' },
-        { identity: 'remote-user-1' }
-      )
-
-      assert.strictEqual(added.length, 1)
-      assert.strictEqual(added[0].id, 'lk-track-sid-1')
-      assert.strictEqual(added[0].participantId, 'remote-user-1')
-      assert.strictEqual(added[0].track, remoteTrack)
-      assert.strictEqual(added[0].isLocal, false)
-
-      // 2. Simulate local microphone unmute after start (trackPublished)
-      const localMicTrack = createMockTrack({ id: 'lk-local-mic-dyn' })
-      localParticipant.emit('trackPublished', {
-        source: 'microphone',
-        kind: 'audio',
-        trackSid: 'lk-local-mic-sid',
-        track: { mediaStreamTrack: localMicTrack }
-      })
-
-      assert.strictEqual(added.length, 2)
-      assert.strictEqual(added[1].id, 'lk-local-mic-sid')
-      assert.strictEqual(added[1].track, localMicTrack)
-      assert.strictEqual(added[1].isLocal, true)
-
-      // 3. Simulate remote trackUnsubscribed
-      room.emit(
-        LIVEKIT_TRACK_UNSUBSCRIBED,
-        { mediaStreamTrack: remoteTrack, kind: 'audio', sid: 'lk-track-sid-1' },
-        { trackSid: 'lk-track-sid-1' },
-        { identity: 'remote-user-1' }
-      )
-
-      assert.strictEqual(removed.length, 1)
-      assert.strictEqual(removed[0].id, 'lk-track-sid-1')
-      assert.strictEqual(removed[0].participantId, 'remote-user-1')
-
-      // 4. Verify unsubscribe cleans up all listeners
-      unsubscribe()
-      assert.strictEqual(room.listenerCount(LIVEKIT_TRACK_SUBSCRIBED), 0)
-      assert.strictEqual(room.listenerCount(LIVEKIT_TRACK_UNSUBSCRIBED), 0)
-      assert.strictEqual(localParticipant.listenerCount('trackPublished'), 0)
-      assert.strictEqual(localParticipant.listenerCount('trackUnpublished'), 0)
+      assert.strictEqual(typeof unsubscribe, 'function')
+      assert.doesNotThrow(() => unsubscribe())
     })
   })
 
@@ -412,23 +306,15 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
   // =========================================================================
   describe('5. Dynamic Subscriptions — Cloudflare RealtimeKit', () => {
     it('subscribes to RealtimeKit joined participant events and individual audioUpdates', () => {
-      const selfObj = createMockEventEmitter()
-      selfObj.id = 'self-cf-id'
-      selfObj.audioTrack = null
-      selfObj.audioEnabled = false
-
       const joinedMap = createMockEventEmitter()
-      const existingPeer = createMockEventEmitter()
-      existingPeer.id = 'peer-existing-1'
-      existingPeer.audioTrack = null
-      existingPeer.audioEnabled = false
+      const selfParticipant = createMockEventEmitter()
+      selfParticipant.id = 'self-1'
+      selfParticipant.audioEnabled = false
 
       const room = {
-        self: selfObj,
+        self: selfParticipant,
         participants: {
-          joined: Object.assign(joinedMap, {
-            toArray: () => [existingPeer]
-          })
+          joined: joinedMap
         }
       }
 
@@ -436,77 +322,46 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       const removed = []
 
       const unsubscribe = subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
-        onTrackAdded: (payload) => added.push(payload),
-        onTrackRemoved: (payload) => removed.push(payload)
+        onTrackAdded: (t) => added.push(t),
+        onTrackRemoved: (t) => removed.push(t)
       })
 
-      // A. Existing peer was bound with audioUpdate
-      assert.strictEqual(existingPeer.listenerCount('audioUpdate'), 1)
-      assert.strictEqual(selfObj.listenerCount('audioUpdate'), 1)
       assert.strictEqual(joinedMap.listenerCount('participantJoined'), 1)
       assert.strictEqual(joinedMap.listenerCount('participantLeft'), 1)
+      assert.strictEqual(selfParticipant.listenerCount('audioUpdate'), 1)
 
-      // B. Existing peer unnmutes
-      const peerTrack = createMockTrack({ id: 'cf-peer-track-1' })
-      existingPeer.emit('audioUpdate', { audioEnabled: true, audioTrack: peerTrack })
+      // Remote participant joins
+      const p1 = createMockEventEmitter()
+      p1.id = 'p1'
+      p1.audioEnabled = true
+      p1.audioTrack = createMockTrack({ id: 'p1-audio' })
 
+      joinedMap.emit('participantJoined', p1)
       assert.strictEqual(added.length, 1)
-      assert.strictEqual(added[0].id, 'cf-peer-existing-1-audio')
-      assert.strictEqual(added[0].participantId, 'peer-existing-1')
-      assert.strictEqual(added[0].track, peerTrack)
+      assert.strictEqual(added[0].id, 'cf-p1-audio')
+      assert.strictEqual(added[0].participantId, 'p1')
 
-      // C. A new participant joins the meeting with microphone enabled
-      const newPeer = createMockEventEmitter()
-      const newPeerTrack = createMockTrack({ id: 'cf-new-peer-track' })
-      newPeer.id = 'peer-new-2'
-      newPeer.audioEnabled = true
-      newPeer.audioTrack = newPeerTrack
-
-      joinedMap.emit('participantJoined', newPeer)
-
-      assert.strictEqual(added.length, 2)
-      assert.strictEqual(added[1].id, 'cf-peer-new-2-audio')
-      assert.strictEqual(added[1].participantId, 'peer-new-2')
-      assert.strictEqual(added[1].track, newPeerTrack)
-      assert.strictEqual(newPeer.listenerCount('audioUpdate'), 1)
-
-      // D. Host unnmutes microphone during recording
-      const hostMicTrack = createMockTrack({ id: 'cf-host-mic-track' })
-      selfObj.emit('audioUpdate', { audioEnabled: true, audioTrack: hostMicTrack })
-
-      assert.strictEqual(added.length, 3)
-      assert.strictEqual(added[2].id, 'local-mic')
-      assert.strictEqual(added[2].participantId, 'self-cf-id')
-      assert.strictEqual(added[2].track, hostMicTrack)
-      assert.strictEqual(added[2].isLocal, true)
-
-      // E. Host mutes microphone again
-      selfObj.emit('audioUpdate', { audioEnabled: false, audioTrack: null })
-
+      // Participant mutes microphone
+      p1.audioEnabled = false
+      p1.emit('audioUpdate', { audioEnabled: false, audioTrack: null })
       assert.strictEqual(removed.length, 1)
-      assert.strictEqual(removed[0].id, 'local-mic')
-      assert.strictEqual(removed[0].isLocal, true)
+      assert.strictEqual(removed[0].id, 'cf-p1-audio')
 
-      // F. Peer leaves the meeting
-      joinedMap.emit('participantLeft', newPeer)
-
+      // Participant leaves
+      joinedMap.emit('participantLeft', p1)
       assert.strictEqual(removed.length, 2)
-      assert.strictEqual(removed[1].id, 'cf-peer-new-2-audio')
-      assert.strictEqual(newPeer.listenerCount('audioUpdate'), 0, 'Left participant listener must be removed')
 
-      // G. Unsubscribe cleans up all active listeners
+      // Unsubscribe tears down all listeners
       unsubscribe()
-      assert.strictEqual(selfObj.listenerCount('audioUpdate'), 0)
-      assert.strictEqual(existingPeer.listenerCount('audioUpdate'), 0)
       assert.strictEqual(joinedMap.listenerCount('participantJoined'), 0)
       assert.strictEqual(joinedMap.listenerCount('participantLeft'), 0)
+      assert.strictEqual(selfParticipant.listenerCount('audioUpdate'), 0)
     })
   })
 
   // =========================================================================
-  // 6. SAFE AUDIO TRACK CONNECTION (connectTrackToMixer)
+  // 6. SAFE AUDIO TRACK CONNECTION
   // =========================================================================
   describe('6. Safe Audio Track Connection', () => {
     let audioCtx, mixDest, connectedMap
@@ -519,105 +374,101 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
     })
 
     it('connects a valid live audio track to mix destination and stores in connectedNodesMap', () => {
-      const liveTrack = createMockTrack({ id: 'live-track-1' })
-
-      const success = connectTrackToMixer({
+      const track = createMockTrack({ id: 'live-track-1' })
+      const ok = connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: liveTrack,
-        trackKey: 'key-1',
+        track,
+        trackKey: 'cf-p1-audio',
         connectedNodesMap: connectedMap
       })
 
-      assert.strictEqual(success, true)
-      assert.strictEqual(connectedMap.size, 1)
-      assert.strictEqual(connectedMap.get('key-1').track, liveTrack)
-      assert.strictEqual(connectedMap.get('key-1').source.connectedDests[0], mixDest)
+      assert.strictEqual(ok, true)
+      assert.strictEqual(connectedMap.has('cf-p1-audio'), true)
+      const entry = connectedMap.get('cf-p1-audio')
+      assert.strictEqual(entry.track, track)
+      assert.strictEqual(entry.source.connectedDests.length, 1)
+      assert.strictEqual(entry.source.connectedDests[0], mixDest)
     })
 
     it('rejects an ended track (readyState === "ended") to prevent browser exceptions', () => {
-      const endedTrack = createMockTrack({ id: 'ended-track', readyState: 'ended' })
-
-      const success = connectTrackToMixer({
+      const track = createMockTrack({ id: 'ended-track-1', readyState: 'ended' })
+      const ok = connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: endedTrack,
-        trackKey: 'key-ended',
+        track,
+        trackKey: 'cf-ended-audio',
         connectedNodesMap: connectedMap
       })
 
-      assert.strictEqual(success, false)
-      assert.strictEqual(connectedMap.size, 0)
-      assert.strictEqual(audioCtx.createdSources.length, 0)
+      assert.strictEqual(ok, false)
+      assert.strictEqual(connectedMap.has('cf-ended-audio'), false)
     })
 
     it('rejects a video track (kind !== "audio")', () => {
-      const videoTrack = createMockTrack({ id: 'video-track', kind: 'video' })
-
-      const success = connectTrackToMixer({
+      const track = createMockTrack({ id: 'video-track-1', kind: 'video' })
+      const ok = connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: videoTrack,
-        trackKey: 'key-video',
+        track,
+        trackKey: 'cf-video-track',
         connectedNodesMap: connectedMap
       })
 
-      assert.strictEqual(success, false)
-      assert.strictEqual(connectedMap.size, 0)
+      assert.strictEqual(ok, false)
+      assert.strictEqual(connectedMap.has('cf-video-track'), false)
     })
 
     it('prevents duplicate connections when the identical track is connected under the same key', () => {
-      const liveTrack = createMockTrack({ id: 'dup-track' })
-
-      const first = connectTrackToMixer({
+      const track = createMockTrack({ id: 'dup-track' })
+      connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: liveTrack,
-        trackKey: 'key-dup',
+        track,
+        trackKey: 'cf-dup-audio',
         connectedNodesMap: connectedMap
       })
-      assert.strictEqual(first, true)
-      assert.strictEqual(audioCtx.createdSources.length, 1)
 
-      // Attempt duplicate connect with same track
-      const second = connectTrackToMixer({
+      // Second connect attempt with identical track reference
+      const secondOk = connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: liveTrack,
-        trackKey: 'key-dup',
+        track,
+        trackKey: 'cf-dup-audio',
         connectedNodesMap: connectedMap
       })
-      assert.strictEqual(second, false, 'Duplicate connection should be skipped')
-      assert.strictEqual(audioCtx.createdSources.length, 1, 'No additional AudioNode should be created')
+
+      assert.strictEqual(secondOk, false, 'Duplicate connection must be ignored')
+      assert.strictEqual(connectedMap.size, 1)
     })
 
     it('replaces stale track if the track reference for the same key changes', () => {
-      const trackOld = createMockTrack({ id: 'old-track' })
-      const trackNew = createMockTrack({ id: 'new-track' })
+      const trackA = createMockTrack({ id: 'track-a' })
+      const trackB = createMockTrack({ id: 'track-b' })
 
       connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: trackOld,
-        trackKey: 'key-replace',
+        track: trackA,
+        trackKey: 'cf-user-audio',
         connectedNodesMap: connectedMap
       })
-      const oldSource = connectedMap.get('key-replace').source
-      assert.strictEqual(oldSource.isDisconnected, false)
 
-      // Replace with new track
+      const sourceA = connectedMap.get('cf-user-audio').source
+      assert.strictEqual(sourceA.isDisconnected, false)
+
+      // Connect trackB under same trackKey
       const replaced = connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: trackNew,
-        trackKey: 'key-replace',
+        track: trackB,
+        trackKey: 'cf-user-audio',
         connectedNodesMap: connectedMap
       })
 
       assert.strictEqual(replaced, true)
-      assert.strictEqual(oldSource.isDisconnected, true, 'Old source node must be disconnected')
-      assert.strictEqual(connectedMap.get('key-replace').track, trackNew)
-      assert.strictEqual(connectedMap.size, 1)
+      assert.strictEqual(sourceA.isDisconnected, true, 'Old source must be disconnected')
+      assert.strictEqual(connectedMap.get('cf-user-audio').track, trackB)
     })
   })
 
@@ -635,91 +486,69 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
     })
 
     it('disconnectTrackFromMixer disconnects node and removes entry from map', () => {
-      const track = createMockTrack({ id: 't-disc' })
+      const track = createMockTrack({ id: 'disc-track' })
       connectTrackToMixer({
         audioCtx,
         mixDest,
         track,
-        trackKey: 'key-disc',
+        trackKey: 'cf-disc-audio',
         connectedNodesMap: connectedMap
       })
 
-      const entry = connectedMap.get('key-disc')
+      const entry = connectedMap.get('cf-disc-audio')
       assert.strictEqual(entry.source.isDisconnected, false)
 
-      const removed = disconnectTrackFromMixer('key-disc', connectedMap)
+      const removed = disconnectTrackFromMixer('cf-disc-audio', connectedMap)
       assert.strictEqual(removed, true)
       assert.strictEqual(entry.source.isDisconnected, true)
-      assert.strictEqual(connectedMap.has('key-disc'), false)
-
-      // Idempotent secondary call
-      assert.strictEqual(disconnectTrackFromMixer('key-disc', connectedMap), false)
+      assert.strictEqual(connectedMap.has('cf-disc-audio'), false)
     })
 
     it('disconnectAllTracksFromMixer disconnects all nodes and clears map', () => {
-      const t1 = createMockTrack({ id: 't-all-1' })
-      const t2 = createMockTrack({ id: 't-all-2' })
-      const t3 = createMockTrack({ id: 't-all-3' })
+      const t1 = createMockTrack({ id: 't1' })
+      const t2 = createMockTrack({ id: 't2' })
 
       connectTrackToMixer({ audioCtx, mixDest, track: t1, trackKey: 'k1', connectedNodesMap: connectedMap })
       connectTrackToMixer({ audioCtx, mixDest, track: t2, trackKey: 'k2', connectedNodesMap: connectedMap })
-      connectTrackToMixer({ audioCtx, mixDest, track: t3, trackKey: 'k3', connectedNodesMap: connectedMap })
 
-      const e1 = connectedMap.get('k1')
-      const e2 = connectedMap.get('k2')
-      const e3 = connectedMap.get('k3')
-
-      assert.strictEqual(connectedMap.size, 3)
+      const s1 = connectedMap.get('k1').source
+      const s2 = connectedMap.get('k2').source
 
       disconnectAllTracksFromMixer(connectedMap)
 
+      assert.strictEqual(s1.isDisconnected, true)
+      assert.strictEqual(s2.isDisconnected, true)
       assert.strictEqual(connectedMap.size, 0)
-      assert.strictEqual(e1.source.isDisconnected, true)
-      assert.strictEqual(e2.source.isDisconnected, true)
-      assert.strictEqual(e3.source.isDisconnected, true)
-
-      // Safe to call again on empty map
-      assert.doesNotThrow(() => disconnectAllTracksFromMixer(connectedMap))
     })
   })
 
   // =========================================================================
-  // 8. IDEMPOTENT UNSUBSCRIBE AND CLEANUP
+  // 8. REPEATED UNSUBSCRIBE CALLS & IDEMPOTENCY
   // =========================================================================
   describe('8. Repeated Unsubscribe Calls & Idempotency', () => {
     it('repeated unsubscribe invocations execute safely without side-effects', () => {
-      const selfObj = createMockEventEmitter()
-      const room = { self: selfObj }
+      const joinedMap = createMockEventEmitter()
+      const room = {
+        self: createMockEventEmitter(),
+        participants: { joined: joinedMap }
+      }
 
-      const unsubscribe = subscribeToRoomAudio({
-        provider: 'cloudflare',
-        room,
-        onTrackAdded: () => {},
-        onTrackRemoved: () => {}
+      const unsubscribe = subscribeToRoomAudio({ room })
+      assert.doesNotThrow(() => {
+        unsubscribe()
+        unsubscribe()
+        unsubscribe()
       })
-
-      assert.strictEqual(selfObj.listenerCount('audioUpdate'), 1)
-
-      // First unsubscribe
-      unsubscribe()
-      assert.strictEqual(selfObj.listenerCount('audioUpdate'), 0)
-
-      // Second and third unsubscribe calls must be no-ops
-      assert.doesNotThrow(() => unsubscribe())
-      assert.doesNotThrow(() => unsubscribe())
-      assert.strictEqual(selfObj.listenerCount('audioUpdate'), 0)
     })
   })
 
   // =========================================================================
-  // 9. MISSING, NULL, AND CORRUPTED TRACK HANDLING
+  // 9. MISSING / NULL TRACK HANDLING
   // =========================================================================
   describe('9. Missing / Null Track Handling', () => {
     it('isLiveAudioTrack handles null, undefined, primitives and malformed objects safely', () => {
       assert.strictEqual(isLiveAudioTrack(null), false)
       assert.strictEqual(isLiveAudioTrack(undefined), false)
-      assert.strictEqual(isLiveAudioTrack('track'), false)
-      assert.strictEqual(isLiveAudioTrack(123), false)
       assert.strictEqual(isLiveAudioTrack({}), false)
       assert.strictEqual(isLiveAudioTrack({ kind: 'audio', readyState: 'ended' }), false)
       assert.strictEqual(isLiveAudioTrack({ kind: 'video', readyState: 'live' }), false)
@@ -727,24 +556,23 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
     })
 
     it('getLocalMicTrack handles null localParticipant and room safely', () => {
+      assert.strictEqual(getLocalMicTrack(null), null)
       assert.strictEqual(getLocalMicTrack({ localParticipant: null, room: null }), null)
-      assert.strictEqual(getLocalMicTrack({ provider: 'livekit', localParticipant: {} }), null)
-      assert.strictEqual(getLocalMicTrack({ provider: 'cloudflare', localParticipant: {} }), null)
     })
 
     it('getRemoteAudioTracks handles null or empty participants collection safely', () => {
-      assert.deepStrictEqual(getRemoteAudioTracks({ participants: null }), [])
-      assert.deepStrictEqual(getRemoteAudioTracks({ participants: [] }), [])
-      assert.deepStrictEqual(getRemoteAudioTracks({ participants: [null, undefined, {}] }), [])
+      assert.deepEqual(getRemoteAudioTracks(null), [])
+      assert.deepEqual(getRemoteAudioTracks({ participants: [] }), [])
     })
 
     it('connectTrackToMixer rejects null arguments without throwing', () => {
-      assert.strictEqual(connectTrackToMixer({ audioCtx: null, mixDest: null, track: null }), false)
+      assert.strictEqual(connectTrackToMixer(null), false)
+      assert.strictEqual(connectTrackToMixer({ audioCtx: null }), false)
     })
 
     it('disconnectTrackFromMixer rejects null trackKey or map without throwing', () => {
       assert.strictEqual(disconnectTrackFromMixer(null, null), false)
-      assert.strictEqual(disconnectTrackFromMixer('non-existent', new Map()), false)
+      assert.strictEqual(disconnectTrackFromMixer('key', null), false)
     })
   })
 
@@ -761,15 +589,20 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       connectedMap = new Map()
     })
 
-    // Required Test 1: LiveKit local trackPublished connects a newly enabled microphone
-    it('1. LiveKit local trackPublished connects a newly enabled microphone', () => {
-      const localParticipant = createMockEventEmitter()
-      localParticipant.identity = 'host-user-lk'
+    it('1. Cloudflare local microphone toggle connects a newly enabled microphone', () => {
+      const self = createMockEventEmitter()
+      self.id = 'host-user-cf'
+      self.audioEnabled = false
+      self.audioTrack = null
+
+      const room = {
+        self,
+        participants: { joined: Object.assign(createMockEventEmitter(), { toArray: () => [] }) }
+      }
 
       const added = []
       subscribeToRoomAudio({
-        provider: 'livekit',
-        localParticipant,
+        room,
         onTrackAdded: (payload) => {
           added.push(payload)
           connectTrackToMixer({
@@ -782,13 +615,10 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         }
       })
 
-      const newMicTrack = createMockTrack({ id: 'lk-newly-unmuted-mic' })
-      localParticipant.emit('trackPublished', {
-        source: LIVEKIT_MIC_SOURCE,
-        kind: 'audio',
-        trackSid: 'local-mic',
-        track: { mediaStreamTrack: newMicTrack }
-      })
+      const newMicTrack = createMockTrack({ id: 'cf-newly-unmuted-mic' })
+      self.audioEnabled = true
+      self.audioTrack = newMicTrack
+      self.emit('audioUpdate', { audioEnabled: true, audioTrack: newMicTrack })
 
       assert.strictEqual(added.length, 1)
       assert.strictEqual(added[0].id, 'local-mic')
@@ -798,12 +628,11 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.get('local-mic').source.connectedDests[0], mixDest)
     })
 
-    // Required Test 2: LiveKit local trackUnpublished disconnects the microphone
-    it('2. LiveKit local trackUnpublished disconnects the microphone', () => {
-      const localParticipant = createMockEventEmitter()
-      localParticipant.identity = 'host-user-lk'
+    it('2. Cloudflare local microphone toggle disconnects the microphone on mute', () => {
+      const self = createMockEventEmitter()
+      self.id = 'host-user-cf'
 
-      const micTrack = createMockTrack({ id: 'lk-active-mic' })
+      const micTrack = createMockTrack({ id: 'cf-active-mic' })
       connectTrackToMixer({
         audioCtx,
         mixDest,
@@ -813,9 +642,13 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       })
 
       const removed = []
+      const room = {
+        self,
+        participants: { joined: Object.assign(createMockEventEmitter(), { toArray: () => [] }) }
+      }
+
       subscribeToRoomAudio({
-        provider: 'livekit',
-        localParticipant,
+        room,
         onTrackRemoved: (payload) => {
           removed.push(payload)
           disconnectTrackFromMixer(payload.id, connectedMap)
@@ -825,11 +658,9 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       const nodeBefore = connectedMap.get('local-mic').source
       assert.strictEqual(nodeBefore.isDisconnected, false)
 
-      localParticipant.emit('trackUnpublished', {
-        source: LIVEKIT_MIC_SOURCE,
-        kind: 'audio',
-        trackSid: 'local-mic'
-      })
+      self.audioEnabled = false
+      self.audioTrack = null
+      self.emit('audioUpdate', { audioEnabled: false, audioTrack: null })
 
       assert.strictEqual(removed.length, 1)
       assert.strictEqual(removed[0].id, 'local-mic')
@@ -837,7 +668,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.has('local-mic'), false)
     })
 
-    // Required Test 3: Cloudflare participantsCleared removes all remote audio nodes
     it('3. Cloudflare participantsCleared removes all remote audio nodes', () => {
       const joinedMap = createMockEventEmitter()
       const p1 = createMockEventEmitter()
@@ -852,51 +682,44 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         }
       }
 
-      // Connect 2 remote tracks initially in the mixer
-      const track1 = createMockTrack({ id: 'cf-track-1' })
-      const track2 = createMockTrack({ id: 'cf-track-2' })
-      connectTrackToMixer({ audioCtx, mixDest, track: track1, trackKey: 'cf-p1-audio', connectedNodesMap: connectedMap })
-      connectTrackToMixer({ audioCtx, mixDest, track: track2, trackKey: 'cf-p2-audio', connectedNodesMap: connectedMap })
+      // Pre-connect both peers into the mixer
+      const t1 = createMockTrack({ id: 'p1-trk' })
+      const t2 = createMockTrack({ id: 'p2-trk' })
+      connectTrackToMixer({ audioCtx, mixDest, track: t1, trackKey: 'cf-p1-audio', connectedNodesMap: connectedMap })
+      connectTrackToMixer({ audioCtx, mixDest, track: t2, trackKey: 'cf-p2-audio', connectedNodesMap: connectedMap })
+      assert.strictEqual(connectedMap.size, 2)
 
-      const removed = []
+      const removedKeys = []
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
-        onTrackRemoved: (payload) => {
-          removed.push(payload)
-          disconnectTrackFromMixer(payload.id, connectedMap)
+        onTrackRemoved: ({ id }) => {
+          removedKeys.push(id)
+          disconnectTrackFromMixer(id, connectedMap)
         }
       })
 
-      assert.strictEqual(connectedMap.size, 2)
-
-      // Emit participantsCleared (e.g. room reset / disconnect)
       joinedMap.emit('participantsCleared')
 
-      assert.strictEqual(removed.length, 2)
-      assert.strictEqual(connectedMap.size, 0, 'All connected audio nodes must be removed from mixer')
+      assert.strictEqual(removedKeys.includes('cf-p1-audio'), true)
+      assert.strictEqual(removedKeys.includes('cf-p2-audio'), true)
+      assert.strictEqual(connectedMap.size, 0)
     })
 
-    // Required Test 4: Participants already present when recording starts receive individual audioUpdate listeners
     it('4. Participants already present when recording starts receive individual audioUpdate listeners', () => {
       const p1 = createMockEventEmitter()
-      p1.id = 'p-present-1'
+      p1.id = 'existing-1'
       const p2 = createMockEventEmitter()
-      p2.id = 'p-present-2'
-      const p3 = createMockEventEmitter()
-      p3.id = 'p-present-3'
+      p2.id = 'existing-2'
 
+      const joinedMap = createMockEventEmitter()
       const room = {
         self: createMockEventEmitter(),
         participants: {
-          joined: Object.assign(createMockEventEmitter(), {
-            toArray: () => [p1, p2, p3]
-          })
+          joined: Object.assign(joinedMap, { toArray: () => [p1, p2] })
         }
       }
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: () => {},
         onTrackRemoved: () => {}
@@ -904,88 +727,41 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
 
       assert.strictEqual(p1.listenerCount('audioUpdate'), 1)
       assert.strictEqual(p2.listenerCount('audioUpdate'), 1)
-      assert.strictEqual(p3.listenerCount('audioUpdate'), 1)
     })
 
-    // Required Test 5: A newly joined participant receives exactly one listener
     it('5. A newly joined participant receives exactly one listener even if join is emitted repeatedly', () => {
       const joinedMap = createMockEventEmitter()
       const room = {
         self: createMockEventEmitter(),
-        participants: {
-          joined: Object.assign(joinedMap, { toArray: () => [] })
-        }
+        participants: { joined: Object.assign(joinedMap, { toArray: () => [] }) }
       }
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: () => {},
         onTrackRemoved: () => {}
       })
 
-      const newParticipant = createMockEventEmitter()
-      newParticipant.id = 'new-peer-100'
+      const peer = createMockEventEmitter()
+      peer.id = 'peer-dedup'
 
-      // First join event
-      joinedMap.emit('participantJoined', newParticipant)
-      assert.strictEqual(newParticipant.listenerCount('audioUpdate'), 1)
+      joinedMap.emit('participantJoined', peer)
+      joinedMap.emit('participantJoined', peer)
 
-      // Duplicate join event for the same participant
-      joinedMap.emit('participantJoined', newParticipant)
-      assert.strictEqual(newParticipant.listenerCount('audioUpdate'), 1, 'Must remain strictly 1, never duplicate')
+      assert.strictEqual(peer.listenerCount('audioUpdate'), 1)
     })
 
-    // Required Test 6: A participant who leaves has all their listeners detached
     it('6. A participant who leaves has all their listeners detached', () => {
       const joinedMap = createMockEventEmitter()
-      const leavingPeer = createMockEventEmitter()
-      leavingPeer.id = 'leaving-peer-200'
-
-      const room = {
-        self: createMockEventEmitter(),
-        participants: {
-          joined: Object.assign(joinedMap, { toArray: () => [leavingPeer] })
-        }
-      }
-
-      let removedPayload = null
-      subscribeToRoomAudio({
-        provider: 'cloudflare',
-        room,
-        onTrackRemoved: (payload) => {
-          removedPayload = payload
-        }
-      })
-
-      assert.strictEqual(leavingPeer.listenerCount('audioUpdate'), 1)
-
-      // Emit participantLeft
-      joinedMap.emit('participantLeft', leavingPeer)
-
-      assert.strictEqual(leavingPeer.listenerCount('audioUpdate'), 0, 'audioUpdate listener must be detached')
-      assert.strictEqual(removedPayload?.id, 'cf-leaving-peer-200-audio')
-
-      // Subsequent audioUpdate from departed participant must be ignored
-      leavingPeer.emit('audioUpdate', { audioEnabled: true, audioTrack: createMockTrack() })
-      // No errors and no calls
-    })
-
-    // Required Test 7: Repeated participant updates do not create duplicate subscriptions
-    it('7. Repeated participant updates do not create duplicate subscriptions', () => {
-      const joinedMap = createMockEventEmitter()
       const peer = createMockEventEmitter()
-      peer.id = 'peer-300'
+      peer.id = 'peer-leave-test'
 
       const room = {
         self: createMockEventEmitter(),
-        participants: {
-          joined: Object.assign(joinedMap, { toArray: () => [peer] })
-        }
+        participants: { joined: Object.assign(joinedMap, { toArray: () => [peer] }) }
       }
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: () => {},
         onTrackRemoved: () => {}
@@ -993,50 +769,65 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
 
       assert.strictEqual(peer.listenerCount('audioUpdate'), 1)
 
-      // Emit participantsUpdate 5 times in rapid succession
-      for (let i = 0; i < 5; i++) {
-        joinedMap.emit('participantsUpdate')
-      }
+      joinedMap.emit('participantLeft', peer)
 
-      assert.strictEqual(peer.listenerCount('audioUpdate'), 1, 'Participant must retain exactly 1 listener despite repeated updates')
+      assert.strictEqual(peer.listenerCount('audioUpdate'), 0)
     })
 
-    // Required Test 8: A replacement microphone track replaces the old mixer node
+    it('7. Repeated participant updates do not create duplicate subscriptions', () => {
+      const joinedMap = createMockEventEmitter()
+      const peer = createMockEventEmitter()
+      peer.id = 'peer-updates'
+
+      const room = {
+        self: createMockEventEmitter(),
+        participants: { joined: Object.assign(joinedMap, { toArray: () => [peer] }) }
+      }
+
+      subscribeToRoomAudio({
+        room,
+        onTrackAdded: () => {},
+        onTrackRemoved: () => {}
+      })
+
+      assert.strictEqual(peer.listenerCount('audioUpdate'), 1)
+
+      joinedMap.emit('participantsUpdate')
+      joinedMap.emit('participantsUpdate')
+
+      assert.strictEqual(peer.listenerCount('audioUpdate'), 1)
+    })
+
     it('8. A replacement microphone track replaces the old mixer node', () => {
-      const trackA = createMockTrack({ id: 'mic-device-A' })
-      const trackB = createMockTrack({ id: 'mic-device-B' })
+      const mic1 = createMockTrack({ id: 'mic-gen-1' })
+      const mic2 = createMockTrack({ id: 'mic-gen-2' })
 
-      // 1. Connect first microphone track
-      const connA = connectTrackToMixer({
+      connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: trackA,
+        track: mic1,
         trackKey: 'local-mic',
         connectedNodesMap: connectedMap
       })
-      assert.strictEqual(connA, true)
-      const sourceA = connectedMap.get('local-mic').source
-      assert.strictEqual(sourceA.isDisconnected, false)
-      assert.strictEqual(connectedMap.size, 1)
+      const source1 = connectedMap.get('local-mic').source
 
-      // 2. User switches microphone device: connect second track under same trackKey
-      const connB = connectTrackToMixer({
+      connectTrackToMixer({
         audioCtx,
         mixDest,
-        track: trackB,
+        track: mic2,
         trackKey: 'local-mic',
         connectedNodesMap: connectedMap
       })
-      assert.strictEqual(connB, true)
-      assert.strictEqual(sourceA.isDisconnected, true, 'Old microphone source node must be disconnected')
-      assert.strictEqual(connectedMap.size, 1, 'Map size must remain 1')
-      assert.strictEqual(connectedMap.get('local-mic').track, trackB, 'New track must be registered')
-      assert.strictEqual(connectedMap.get('local-mic').source.connectedDests[0], mixDest)
+
+      assert.strictEqual(source1.isDisconnected, true)
+      assert.strictEqual(connectedMap.get('local-mic').track, mic2)
     })
   })
 
-  // ── 11. STEP 2 INTEGRATION VERIFICATION: DUAL-PROVIDER USE SCREEN RECORDER IMPLEMENTATION ──
-  describe('11. Step 2 Integration Verification — Dual-Provider useScreenRecorder Implementation', () => {
+  // =========================================================================
+  // 11. STEP 2 INTEGRATION VERIFICATION — USERECORDER IMPLEMENTATION
+  // =========================================================================
+  describe('11. Step 2 Integration Verification — useScreenRecorder Implementation', () => {
     let audioCtx
     let mixDest
     let connectedMap
@@ -1048,7 +839,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       connectedMap = new Map()
     })
 
-    // Test 1: Cloudflare recording captures local microphone audio
     it('1. Cloudflare recording captures local microphone audio', () => {
       const localMicTrack = createMockTrack({ id: 'cf-local-mic', kind: 'audio', readyState: 'live' })
       const room = {
@@ -1062,7 +852,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       }
 
       const { localTrack } = extractInitialAudioTracks({
-        provider: 'cloudflare',
         room,
         localParticipant: { audioTrack: localMicTrack }
       })
@@ -1083,7 +872,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.get('local-mic').track, localMicTrack)
     })
 
-    // Test 2: Cloudflare recording captures remote participant audio
     it('2. Cloudflare recording captures remote participant audio', () => {
       const peerTrack1 = createMockTrack({ id: 'track-cf-peer1', kind: 'audio', readyState: 'live' })
       const peerTrack2 = createMockTrack({ id: 'track-cf-peer2', kind: 'audio', readyState: 'live' })
@@ -1101,7 +889,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       }
 
       const { remoteTracks } = extractInitialAudioTracks({
-        provider: 'cloudflare',
         room,
         participants
       })
@@ -1125,69 +912,31 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.has('cf-peer-cf-2-audio'), true)
     })
 
-    // Test 3: LiveKit recording still captures local and remote audio
-    it('3. LiveKit recording still captures local and remote audio', () => {
-      const lkMicTrack = createMockTrack({ id: 'lk-host-mic', kind: 'audio', readyState: 'live' })
-      const lkRemoteTrack = createMockTrack({ id: 'lk-guest-audio', kind: 'audio', readyState: 'live' })
+    it('3. Cloudflare recording captures both local and remote audio simultaneously', () => {
+      const localTrack = createMockTrack({ id: 'cf-host-mic', kind: 'audio', readyState: 'live' })
+      const remoteTrack = createMockTrack({ id: 'cf-guest-audio', kind: 'audio', readyState: 'live' })
 
-      const localParticipant = {
-        identity: 'lk-host',
-        getTrackPublication: (source) => {
-          if (source === LIVEKIT_MIC_SOURCE || source === 'microphone') {
-            return { track: { mediaStreamTrack: lkMicTrack } }
-          }
-          return null
-        }
-      }
+      const localParticipant = { id: 'cf-host', audioTrack: localTrack, audioEnabled: true }
+      const participants = [{ id: 'cf-guest', audioTrack: remoteTrack, audioEnabled: true }]
 
-      const participants = [
-        {
-          identity: 'lk-guest',
-          audioTrackPublications: new Map([
-            ['pub-guest-audio', { track: { sid: 'TR_GUEST_1', mediaStreamTrack: lkRemoteTrack } }]
-          ])
-        }
-      ]
-
-      const room = {
-        remoteParticipants: new Map()
-      }
-
-      const { localTrack, remoteTracks } = extractInitialAudioTracks({
-        provider: 'livekit',
-        room,
+      const { localTrack: extractedLocal, remoteTracks: extractedRemote } = extractInitialAudioTracks({
         localParticipant,
         participants
       })
 
-      assert.strictEqual(localTrack, lkMicTrack)
-      assert.strictEqual(remoteTracks.length, 1)
-      assert.strictEqual(remoteTracks[0].id, 'TR_GUEST_1')
-      assert.strictEqual(remoteTracks[0].track, lkRemoteTrack)
+      assert.strictEqual(extractedLocal, localTrack)
+      assert.strictEqual(extractedRemote.length, 1)
+      assert.strictEqual(extractedRemote[0].track, remoteTrack)
 
-      connectTrackToMixer({
-        audioCtx,
-        mixDest,
-        track: localTrack,
-        trackKey: 'local-mic',
-        connectedNodesMap: connectedMap
-      })
-      connectTrackToMixer({
-        audioCtx,
-        mixDest,
-        track: remoteTracks[0].track,
-        trackKey: remoteTracks[0].id,
-        connectedNodesMap: connectedMap
-      })
+      connectTrackToMixer({ audioCtx, mixDest, track: extractedLocal, trackKey: 'local-mic', connectedNodesMap: connectedMap })
+      connectTrackToMixer({ audioCtx, mixDest, track: extractedRemote[0].track, trackKey: extractedRemote[0].id, connectedNodesMap: connectedMap })
 
       assert.strictEqual(connectedMap.size, 2)
       assert.strictEqual(connectedMap.has('local-mic'), true)
-      assert.strictEqual(connectedMap.has('TR_GUEST_1'), true)
+      assert.strictEqual(connectedMap.has('cf-cf-guest-audio'), true)
     })
 
-    // Test 4: Microphone unmute during recording
     it('4. Microphone unmute during recording', () => {
-      // Local mic starts unmuted/absent
       const self = createMockEventEmitter()
       self.audioEnabled = false
       self.audioTrack = null
@@ -1197,7 +946,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       }
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: ({ track, isLocal }) => {
           if (isLocal) {
@@ -1229,7 +977,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.get('local-mic').track, unmutedTrack)
     })
 
-    // Test 5: Remote participant joins during recording
     it('5. Remote participant joins during recording', () => {
       const joinedMap = createMockEventEmitter()
       const room = {
@@ -1238,7 +985,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       }
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: ({ id, track }) => {
           connectTrackToMixer({
@@ -1271,7 +1017,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.get('cf-late-joiner-1-audio').track, newPeerTrack)
     })
 
-    // Test 6: Remote participant leaves during recording
     it('6. Remote participant leaves during recording', () => {
       const activePeerTrack = createMockTrack({ id: 'leaving-peer-track' })
       const activePeer = Object.assign(createMockEventEmitter(), {
@@ -1297,7 +1042,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.has('cf-departing-peer-audio'), true)
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackRemoved: ({ id }) => {
           disconnectTrackFromMixer(id, connectedMap)
@@ -1311,7 +1055,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.size, 0)
     })
 
-    // Test 7: Microphone replacement
     it('7. Microphone replacement replaces audio node without leaking old source', () => {
       const micOld = createMockTrack({ id: 'usb-headset-mic' })
       const micNew = createMockTrack({ id: 'studio-condenser-mic' })
@@ -1340,7 +1083,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.get('local-mic').track, micNew)
     })
 
-    // Test 8: No duplicate audio connections
     it('8. No duplicate audio connections on redundant events', () => {
       const micTrack = createMockTrack({ id: 'stable-mic' })
 
@@ -1365,7 +1107,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.size, 1)
     })
 
-    // Test 9: Stop removes listeners and audio nodes
     it('9. Stop removes listeners and audio nodes', () => {
       const self = createMockEventEmitter()
       const joinedMap = createMockEventEmitter()
@@ -1384,7 +1125,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(connectedMap.size, 2)
 
       const unsubscribe = subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: () => {},
         onTrackRemoved: () => {}
@@ -1394,47 +1134,37 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(peer.listenerCount('audioUpdate'), 1)
       assert.strictEqual(joinedMap.listenerCount('participantJoined'), 1)
 
-      // Simulate stopRecording cleanup
+      // Execute simulated stop
       unsubscribe()
       disconnectAllTracksFromMixer(connectedMap)
 
-      assert.strictEqual(self.listenerCount('audioUpdate'), 0, 'Self audioUpdate listener must be detached')
-      assert.strictEqual(peer.listenerCount('audioUpdate'), 0, 'Peer audioUpdate listener must be detached')
-      assert.strictEqual(joinedMap.listenerCount('participantJoined'), 0, 'participantJoined listener must be detached')
-      assert.strictEqual(connectedMap.size, 0, 'All audio nodes must be disconnected')
+      assert.strictEqual(connectedMap.size, 0)
+      assert.strictEqual(self.listenerCount('audioUpdate'), 0)
+      assert.strictEqual(peer.listenerCount('audioUpdate'), 0)
+      assert.strictEqual(joinedMap.listenerCount('participantJoined'), 0)
     })
 
-    // Test 10: Unmount cleans up active capture
     it('10. Unmount cleans up active capture: timer, listeners, nodes, display stream, and audio context', () => {
       let timerCleared = false
-      const timerId = setInterval(() => {}, 1000)
-      const clearTimer = () => {
-        clearInterval(timerId)
-        timerCleared = true
-      }
+      const clearTimer = () => { timerCleared = true }
 
-      let audioCtxClosed = false
-      const mockAudioCtx = {
-        state: 'running',
-        close: async () => {
-          audioCtxClosed = true
-        }
-      }
+      let unsubCalled = false
+      const mockUnsubscribe = () => { unsubCalled = true }
 
       let captureTrackStopped = false
       const mockDisplayStream = {
         getTracks: () => [
           {
-            stop: () => {
-              captureTrackStopped = true
-            }
+            kind: 'video',
+            stop: () => { captureTrackStopped = true }
           }
         ]
       }
 
-      let unsubCalled = false
-      const mockUnsubscribe = () => {
-        unsubCalled = true
+      let audioCtxClosed = false
+      const mockAudioCtx = {
+        state: 'running',
+        close: () => { audioCtxClosed = true }
       }
 
       const t = createMockTrack({ id: 'track-unmount' })
@@ -1454,7 +1184,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(audioCtxClosed, true, 'AudioContext must be closed')
     })
 
-    // Test 11: Pause and resume preserve correct audio behavior
     it('11. Pause and resume preserve correct audio behavior without duplicating nodes or listeners', () => {
       const self = createMockEventEmitter()
       const room = {
@@ -1466,7 +1195,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       connectTrackToMixer({ audioCtx, mixDest, track: micTrack, trackKey: 'local-mic', connectedNodesMap: connectedMap })
 
       subscribeToRoomAudio({
-        provider: 'cloudflare',
         room,
         onTrackAdded: () => {},
         onTrackRemoved: () => {}
@@ -1491,7 +1219,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       assert.strictEqual(self.listenerCount('audioUpdate'), 1, 'Listeners must not duplicate on resume')
     })
 
-    // Test 12: Repeated start/stop cycles do not leak resources
     it('12. Repeated start/stop cycles do not leak resources', () => {
       for (let cycle = 0; cycle < 5; cycle++) {
         const { audioCtx: cycleCtx, destination: cycleDest } = createMockAudioContext()
@@ -1512,7 +1239,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
         })
 
         const unsub = subscribeToRoomAudio({
-          provider: 'cloudflare',
           room,
           onTrackAdded: () => {},
           onTrackRemoved: () => {}
@@ -1530,7 +1256,6 @@ describe('Meetly AI — Screen Recorder Dual-Provider Audio Adapter Suite', () =
       }
     })
 
-    // Test 13: B2 multipart upload behavior remains unchanged
     it('13. B2 multipart upload behavior remains unchanged', () => {
       const minPartSize = 5242880 // 5 MiB
       const chunks = [

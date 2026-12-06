@@ -6,7 +6,7 @@ import { useToast } from './Toast'
 import Modal from './Modal'
 import Button from './Button'
 import { jsPDF } from 'jspdf'
-import { formatDuration } from '../utils/durationHelper'
+import { generateAttendancePdfDoc } from '../utils/reportPdfGenerator'
 
 export default function MeetingCard({ meeting, index = 0, onDeleted }) {
   const navigate = useNavigate()
@@ -876,150 +876,64 @@ export default function MeetingCard({ meeting, index = 0, onDeleted }) {
         return
       }
 
-      // 2. Generate PDF using jsPDF
-      const doc = new jsPDF()
-      const pageHeight = doc.internal.pageSize.height
-      const margin = 20
-      const lineSpacing = 7
-      let cursorY = 20
-
-      // MEETLY AI Header
-      doc.setFont('helvetica', 'bold')
-      doc.setFontSize(22)
-      doc.setTextColor(124, 58, 237) // purple #7c3aed
-      doc.text('MEETLY AI', margin, cursorY)
-      cursorY += 10
-
-      doc.setFontSize(14)
-      doc.setTextColor(100, 116, 139) // Slate gray #64748b
-      doc.text('AI Attendance Report', margin, cursorY)
-      cursorY += 10
-
-      // Divider Line
-      doc.setDrawColor(226, 232, 240)
-      doc.setLineWidth(0.5)
-      doc.line(margin, cursorY, 210 - margin, cursorY)
-      cursorY += 12
-
-      // Metadata Block
-      doc.setFont('helvetica', 'bold')
-      doc.setFontSize(10)
-      doc.setTextColor(71, 85, 105)
-      doc.text('Meeting Name:', margin, cursorY)
-      doc.setFont('helvetica', 'normal')
-      doc.text(meeting.name || 'Untitled Meeting', margin + 30, cursorY)
-      cursorY += 8
-
-      doc.setFont('helvetica', 'bold')
-      doc.text('Meeting Date:', margin, cursorY)
-      doc.setFont('helvetica', 'normal')
-      doc.text(meeting.date || 'N/A', margin + 30, cursorY)
-      cursorY += 8
-
-      doc.setFont('helvetica', 'bold')
-      doc.text('Meeting Duration:', margin, cursorY)
-      doc.setFont('helvetica', 'normal')
-      doc.text(meeting.duration || 'N/A', margin + 35, cursorY)
-      cursorY += 12
-
-      // Divider Line
-      doc.line(margin, cursorY, 210 - margin, cursorY)
-      cursorY += 12
-
-      // Table Header
-      doc.setFont('helvetica', 'bold')
-      doc.setFontSize(10)
-      doc.setTextColor(15, 23, 42)
-      doc.text('Participant Name', margin, cursorY)
-      doc.text('Participant Duration', margin + 65, cursorY)
-      doc.text('Attendance %', margin + 115, cursorY)
-      doc.text('Status', margin + 155, cursorY)
-      cursorY += 6
-
-      doc.setDrawColor(200, 200, 200)
-      doc.line(margin, cursorY, 210 - margin, cursorY)
-      cursorY += 10
-
-      // Table Rows
-      doc.setFont('helvetica', 'normal')
-      records.forEach((rec) => {
-        if (cursorY + lineSpacing > pageHeight - margin - 20) {
-          doc.addPage()
-          cursorY = margin
-          // Repeat header
-          doc.setFont('helvetica', 'bold')
-          doc.text('Participant Name', margin, cursorY)
-          doc.text('Participant Duration', margin + 65, cursorY)
-          doc.text('Attendance %', margin + 115, cursorY)
-          doc.text('Status', margin + 155, cursorY)
-          cursorY += 6
-          doc.line(margin, cursorY, 210 - margin, cursorY)
-          cursorY += 10
-          doc.setFont('helvetica', 'normal')
-        }
-
-        const participantSec = rec.participant_duration_seconds != null
-          ? rec.participant_duration_seconds
-          : (rec.presence_seconds != null ? rec.presence_seconds : 0)
-        const durationFormatted = rec.participant_duration_formatted || formatDuration(participantSec)
-
-        console.log('[Attendance PDF Data]')
-        console.log(`  participant=${rec.participant_name}`)
-        console.log(`  participant_duration_seconds=${participantSec}`)
-        console.log(`  durationFormatted=${durationFormatted}`)
-        console.log(`  attendance_percentage=${rec.attendance_percentage}`)
-        console.log(`  status=${rec.status}`)
-
-        // Color status green if Present, red if Absent
-        const isPresent = rec.status === 'Present'
-        doc.setTextColor(51, 65, 85) // Reset color to slate-700
-        doc.text(rec.participant_name || 'Anonymous', margin, cursorY)
-        doc.text(durationFormatted, margin + 65, cursorY)
-        const formattedPct = typeof rec.attendance_percentage === 'number'
-          ? (rec.attendance_percentage % 1 === 0 ? `${rec.attendance_percentage}%` : `${Number(rec.attendance_percentage).toFixed(2)}%`)
-          : `${rec.attendance_percentage}%`
-        doc.text(formattedPct, margin + 115, cursorY)
-        
-        if (isPresent) {
-          doc.setTextColor(16, 185, 129) // emerald-500 #10b981
-        } else {
-          doc.setTextColor(239, 68, 68) // red-500 #ef4444
-        }
-        doc.text(rec.status, margin + 155, cursorY)
-        
-        cursorY += 8
+      // 2. Generate PDF using shared utility
+      const { doc, fileName } = generateAttendancePdfDoc({
+        meeting: {
+          name: meeting.name,
+          date: meeting.date,
+          duration: meeting.duration
+        },
+        records
       })
+      const pdfBlob = doc.output('blob')
 
-      // Reset text color
-      doc.setTextColor(51, 65, 85)
+      const hasFileSystemAccess = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function'
 
-      // Footer divider
-      cursorY += 5
-      if (cursorY + 15 > pageHeight - margin) {
-        doc.addPage()
-        cursorY = margin
-      }
-      doc.setDrawColor(226, 232, 240)
-      doc.line(margin, cursorY, 210 - margin, cursorY)
-      cursorY += 10
+      if (hasFileSystemAccess) {
+        let saveConfirmed = false
+        try {
+          const fileHandle = await window.showSaveFilePicker({
+            suggestedName: fileName,
+            types: [
+              {
+                description: 'PDF Document',
+                accept: { 'application/pdf': ['.pdf'] }
+              }
+            ]
+          })
+          const writableStream = await fileHandle.createWritable()
+          await writableStream.write(pdfBlob)
+          await writableStream.close()
+          saveConfirmed = true
+          showToast('AI Attendance Report saved successfully.', 'success')
+        } catch (saveErr) {
+          if (saveErr.name === 'AbortError') {
+            console.log('[Attendance] Save picker cancelled by user. Retaining server records.')
+            showToast('Save cancelled. Server attendance records retained.', 'info')
+          } else {
+            console.error('[Attendance Save Error]:', saveErr)
+            showToast('Failed to save attendance report to disk. Server records retained.', 'error')
+          }
+          return
+        }
 
-      // Footer Note
-      doc.setFont('helvetica', 'italic')
-      doc.setFontSize(9)
-      doc.setTextColor(148, 163, 184)
-      doc.text('Generated by Meetly AI', margin, cursorY)
-
-      // 3. Trigger Download
-      const safeTitle = (meeting.name || 'attendance').toLowerCase().replace(/[^a-z0-9]+/g, '_')
-      doc.save(`meetly_attendance_${safeTitle}.pdf`)
-      showToast('AI Attendance Report downloaded successfully.', 'success')
-
-      // 4. Safe Generation Sequence: Delete records ONLY after successful PDF download
-      try {
-        await clearAttendanceRecords(meeting.dbId)
-        console.log('[Attendance] Temp DB records cleared post-generation successfully')
-      } catch (delErr) {
-        console.error('[Attendance Error] Failed to delete records post-generation:', delErr)
+        // 4. Safe Cleanup Sequence: Delete records ONLY after confirmed successful save to disk
+        if (saveConfirmed) {
+          try {
+            await clearAttendanceRecords(meeting.dbId)
+            console.log('[Attendance] Temp DB records cleared post-generation successfully')
+            showToast('Server attendance records cleared.', 'info')
+          } catch (delErr) {
+            console.error('[Attendance Error] Failed to delete records post-generation:', delErr)
+            showToast('Attendance report saved, but server cleanup failed. Records retained on server.', 'warning')
+          }
+        }
+      } else {
+        // Fallback for browsers lacking File System Access API (e.g. Firefox, Safari):
+        // Trigger standard browser download, but retain server records because save completion cannot be verified.
+        doc.save(fileName)
+        console.log('[Attendance] Browser does not support File System Access API save confirmation. Retaining server records.')
+        showToast('AI Attendance Report downloaded. Server copy retained (browser does not support save confirmation).', 'info')
       }
     } catch (err) {
       console.error('[Attendance Report Error]:', err)

@@ -36,7 +36,7 @@ export default function ExpandedParticipantStage({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const dragStartRef = useRef({ startX: 0, startY: 0, initialPanX: 0, initialPanY: 0 })
 
-  const selectedSessionId = participant?.id || participant?.sid || participant?.identity || participant?.customParticipantId || null
+  const selectedSessionId = participant?.id || participant?.customParticipantId || participant?.identity || null
 
   // Reset zoom & pan when switching participants
   useEffect(() => {
@@ -211,18 +211,8 @@ export default function ExpandedParticipantStage({
     }
   }
 
-  // Resolve host status: RealtimeKit isHost boolean + metadata role fallback
-  let role = 'participant'
-  if (participant?.isHost) {
-    role = 'host'
-  } else {
-    try {
-      const meta = typeof participant?.metadata === 'string'
-        ? JSON.parse(participant.metadata || '{}')
-        : (participant?.metadata || {})
-      role = meta.role || 'participant'
-    } catch (_) {}
-  }
+  // Resolve host status: RealtimeKit isHost boolean
+  const role = participant?.isHost ? 'host' : (participant?.role || 'participant')
 
   // Resolve local participant identity:
   // 1. RealtimeKit: customParticipantId matched against user.id or localParticipant.customParticipantId
@@ -254,13 +244,9 @@ export default function ExpandedParticipantStage({
     : `rtk-local-${instanceId}`
 
   // Resolve camera active state (RealtimeKit: participant.videoEnabled)
-  const isParticipantCameraActive = participant?.videoEnabled !== undefined
-    ? Boolean(participant.videoEnabled)
-    : Boolean(participant?.isCameraEnabled)
+  const isParticipantCameraActive = Boolean(participant?.videoEnabled)
 
-  const isLocalParticipantCameraActive = localParticipant?.videoEnabled !== undefined
-    ? Boolean(localParticipant.videoEnabled)
-    : Boolean(localParticipant?.isCameraEnabled)
+  const isLocalParticipantCameraActive = Boolean(localParticipant?.videoEnabled)
 
   const isLocalCameraRenderable = typeof localCamActive === 'boolean'
     ? Boolean(localCamActive && isLocalParticipantCameraActive)
@@ -549,7 +535,6 @@ export default function ExpandedParticipantStage({
         {allParticipants.map((p, index) => {
           const isSelected = Boolean(
             (p.id && participant?.id && p.id === participant.id) ||
-            (p.sid && participant?.sid && p.sid === participant.sid) ||
             (p.identity && participant?.identity && p.identity === participant.identity) ||
             (p.customParticipantId && participant?.customParticipantId && p.customParticipantId === participant.customParticipantId) ||
             (p === participant)
@@ -563,19 +548,17 @@ export default function ExpandedParticipantStage({
             (p === localParticipant)
           )
 
-          const isPCamActive = p.videoEnabled !== undefined
-            ? Boolean(p.videoEnabled)
-            : Boolean(p.isCameraEnabled)
+          const isPCamActive = Boolean(p.videoEnabled)
           const pCamEnabled = isCurrent ? isLocalCameraRenderable : isPCamActive
 
           const pName = isCurrent
             ? (user?.name || user?.full_name || p.name || 'You')
             : (p.name || 'Participant')
 
-          const pSelectId = p.identity || p.sid || p.id || p.customParticipantId
+          const pSelectId = p.id || p.customParticipantId || p.identity
           const pKey = p.id
             ? `filmstrip-rtk-${p.id}`
-            : (p.sid ? `filmstrip-lk-${p.sid}` : (p.identity ? `filmstrip-lk-${p.identity}` : `filmstrip-item-${index}`))
+            : (p.customParticipantId ? `filmstrip-rtk-${p.customParticipantId}` : `filmstrip-item-${index}`)
 
           const pIdent = p.identity || p.customParticipantId || p.id
           const pHandRaised = Boolean(raisedHandsMap[pIdent] || (p.identity && raisedHandsMap[p.identity]))

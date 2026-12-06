@@ -10,6 +10,15 @@ import { isMuteAllEnabled } from './securityController.js'
 import * as b2Service from '../services/b2Service.js'
 import { formatDuration, calculateAttendancePercentage } from '../utils/durationHelper.js'
 import {
+  recordParticipantJoin,
+  recordParticipantLeave,
+  recordParticipantReconnect,
+  getServerConnectionDuration,
+  calculateVerifiedAttendanceDuration,
+  isDuplicateAttendanceUpdate,
+  clearMeetingAttendanceTracking
+} from '../services/attendanceTrackingService.js'
+import {
   isCloudflareConfigured,
   createCloudflareMeeting,
   addCloudflareParticipant,
@@ -796,6 +805,9 @@ export const joinMeeting = async (req, res) => {
 
     cancelCleanup(meeting.meeting_id)
 
+    // Authenticated server-side connection tracking for attendance
+    recordParticipantJoin(meeting.meeting_id, req.user.id)
+
     console.log(`[Join Success] User ${req.user.id} joined meeting ${meeting.meeting_code}`)
 
     const muteAllEnabled = isMuteAllEnabled(meeting.meeting_id) || isMuteAllEnabled(meeting.meeting_code)
@@ -910,6 +922,9 @@ export const activateMeeting = async (req, res) => {
 
     cancelCleanup(meeting.meeting_id)
 
+    // Authenticated server-side connection tracking for attendance
+    recordParticipantJoin(meeting.meeting_id, req.user.id)
+
     return res.status(200).json({
       message: 'Meeting is now active.',
       scheduledEndTime,
@@ -965,6 +980,7 @@ export const leaveMeeting = async (req, res) => {
 
     if (leaveErr) throw leaveErr
 
+    recordParticipantLeave(meeting.meeting_id, req.user.id)
     console.log(`[Leave] User ${req.user.id} left meeting ${meeting.meeting_id}`)
 
     // Evict participant from Cloudflare RealtimeKit room if applicable
@@ -2874,7 +2890,7 @@ export const submitAttendance = async (req, res) => {
     console.log(`  meetingDurationSeconds=${meetingDurationSeconds}`)
     console.log(`  isFinalSubmit=${isFinalSubmit}`)
 
-    if (!meetingId) {
+    if (!meetingId || typeof meetingId !== 'string' || !meetingId.trim()) {
       console.error('[Attendance Error] Missing meetingId')
       return res.status(400).json({ message: 'Meeting ID is required.' })
     }
@@ -2882,6 +2898,12 @@ export const submitAttendance = async (req, res) => {
     if (!req.user?.id) {
       console.error('[Attendance Error] Missing req.user.id')
       return res.status(401).json({ message: 'Authentication required.' })
+    }
+
+    // 1. User Identity Protection: Never trust client-claimed userId
+    if (req.body.userId && String(req.body.userId).trim().toLowerCase() !== String(req.user.id).trim().toLowerCase()) {
+      console.warn(`[Attendance Security] Mismatched user identity: req.user.id=${req.user.id} vs client-claimed=${req.body.userId}`)
+      return res.status(403).json({ message: 'Access denied. Client-claimed user identity does not match authenticated user.' })
     }
 
     // Fetch the meeting to check host roles and meeting timestamps
@@ -2895,30 +2917,33 @@ export const submitAttendance = async (req, res) => {
       console.error('[Attendance Error] Failed to fetch meeting details:', mErrCheck)
     }
 
-    const targetMeetingId = meetingCheck?.meeting_id || meetingId
+    if (!meetingCheck) {
+      console.error(`[Attendance Error] Meeting not found: ${meetingId}`)
+      return res.status(404).json({ message: 'Meeting not found.' })
+    }
+
+    const targetMeetingId = meetingCheck.meeting_id
 
     // Server-side host eligibility check: exclude all host roles (Original host, Active host, Assigned host)
-    if (meetingCheck && req.user?.id) {
-      const userIdStr = String(req.user.id).trim().toLowerCase()
-      const isOriginalHost = meetingCheck.host_id && String(meetingCheck.host_id).trim().toLowerCase() === userIdStr
-      const isActiveHost = meetingCheck.active_host_id && String(meetingCheck.active_host_id).trim().toLowerCase() === userIdStr
-      const isAssignedHost = meetingCheck.assigned_host_id && String(meetingCheck.assigned_host_id).trim().toLowerCase() === userIdStr
+    const userIdStr = String(req.user.id).trim().toLowerCase()
+    const isOriginalHost = meetingCheck.host_id && String(meetingCheck.host_id).trim().toLowerCase() === userIdStr
+    const isActiveHost = meetingCheck.active_host_id && String(meetingCheck.active_host_id).trim().toLowerCase() === userIdStr
+    const isAssignedHost = meetingCheck.assigned_host_id && String(meetingCheck.assigned_host_id).trim().toLowerCase() === userIdStr
 
-      if (isOriginalHost || isActiveHost || isAssignedHost) {
-        const hostRole = isOriginalHost ? 'original host' : (isActiveHost ? 'active host' : 'assigned host')
-        console.log(`[Attendance Skipped] User ${req.user.id} is the ${hostRole} for meeting ${targetMeetingId}. Attendance tracking is excluded for host roles.`)
-        return res.status(200).json({
-          success: true,
-          message: `Attendance skipped: ${hostRole} is excluded from attendance tracking.`,
-          skipped: true
-        })
-      }
+    if (isOriginalHost || isActiveHost || isAssignedHost) {
+      const hostRole = isOriginalHost ? 'original host' : (isActiveHost ? 'active host' : 'assigned host')
+      console.log(`[Attendance Skipped] User ${req.user.id} is the ${hostRole} for meeting ${targetMeetingId}. Attendance tracking is excluded for host roles.`)
+      return res.status(200).json({
+        success: true,
+        message: `Attendance skipped: ${hostRole} is excluded from attendance tracking.`,
+        skipped: true
+      })
     }
 
     // Participant eligibility check: Only admitted participants can record attendance
     const { data: part, error: partErr } = await supabase
       .from('participants')
-      .select('participant_id, participant_status')
+      .select('participant_id, participant_status, joined_at, left_at')
       .eq('meeting_id', targetMeetingId)
       .eq('user_id', req.user.id)
       .maybeSingle()
@@ -2944,23 +2969,38 @@ export const submitAttendance = async (req, res) => {
       })
     }
 
-    const incomingPresence = presenceSeconds !== undefined ? Number(presenceSeconds) : 0
+    // Total meeting duration from authoritative DB timestamps (started_at to ended_at/now)
+    let totalMeetingSec = 0
+    if (meetingCheck) {
+      const start = parseUtcDate(meetingCheck.started_at || meetingCheck.created_at)
+      const end = parseUtcDate(meetingCheck.ended_at || new Date().toISOString())
+      if (start && end) {
+        totalMeetingSec = Math.max(1, Math.round((end.getTime() - start.getTime()) / 1000))
+      }
+    }
     const incomingDuration = meetingDurationSeconds !== undefined ? Number(meetingDurationSeconds) : 0
-    const incomingCamPermission = !!cameraPermission
-    const isOverwrite = isFinalSubmit === true
+    if (totalMeetingSec <= 0) {
+      totalMeetingSec = Math.max(incomingDuration || 0, 1)
+    }
 
-    console.log('[Attendance Backend Received]', {
-      meetingId: targetMeetingId,
-      userId: req.user.id,
-      incomingPresence,
-      incomingDuration,
-      isFinalSubmit: isOverwrite
-    })
+    // 2. Validation against Forged Durations
+    if (presenceSeconds !== undefined) {
+      if (typeof presenceSeconds !== 'number' || isNaN(presenceSeconds) || !isFinite(presenceSeconds)) {
+        return res.status(400).json({ message: 'Invalid presenceSeconds: duration must be a finite number.' })
+      }
+      if (presenceSeconds < 0) {
+        return res.status(400).json({ message: 'Invalid presenceSeconds: duration cannot be negative.' })
+      }
+      if (totalMeetingSec > 0 && presenceSeconds > totalMeetingSec) {
+        console.warn(`[Attendance Security] Forged duration rejected: presenceSeconds (${presenceSeconds}) > totalMeetingSec (${totalMeetingSec})`)
+        return res.status(400).json({ message: 'Forged duration rejected: presenceSeconds exceeds total meeting duration.' })
+      }
+    }
 
     // Fetch existing attendance record for this user and meeting if it exists
     const { data: existingRecord, error: fetchErr } = await supabase
       .from('meeting_attendance')
-      .select('presence_seconds, meeting_duration_seconds, camera_permission')
+      .select('presence_seconds, meeting_duration_seconds, camera_permission, updated_at')
       .eq('meeting_id', targetMeetingId)
       .eq('user_id', req.user.id)
       .maybeSingle()
@@ -2971,34 +3011,53 @@ export const submitAttendance = async (req, res) => {
       console.log('[Attendance] Existing record found:', !!existingRecord, existingRecord ? `(presence_seconds=${existingRecord.presence_seconds})` : '')
     }
 
-    let finalPresence
-    let finalCameraPermission
+    // 3. Compute Server-Side Verified Connection Duration
+    // Strictly uses authenticated server-side connection intervals — never client-supplied presenceSeconds
+    const { duration: verifiedDurationSec, hasTracking } = calculateVerifiedAttendanceDuration({
+      meetingId: targetMeetingId,
+      userId: req.user.id,
+      part,
+      existingRecord,
+      meetingCheck
+    })
 
-    if (existingRecord && !req.body.forceOverwrite) {
-      // Rejoin / reconnect path: preserve previous attendance and accumulate session presence
-      console.log('[Attendance Continuity] Accumulating attendance: old presence =', existingRecord.presence_seconds, '+ incoming =', incomingPresence)
-      finalPresence = (existingRecord.presence_seconds || 0) + incomingPresence
-      finalCameraPermission = existingRecord.camera_permission || incomingCamPermission
-    } else {
-      // Initial submission or administrative forceOverwrite
-      console.log('[Attendance Continuity] Initial attendance record. Presence =', incomingPresence)
-      finalPresence = incomingPresence
-      finalCameraPermission = incomingCamPermission
+    if (!hasTracking) {
+      console.warn(`[Attendance Security] Rejected attendance submission: no valid server-tracked connection session found for meeting=${targetMeetingId}, user=${req.user.id}`)
+      return res.status(400).json({
+        message: 'No valid server-tracked connection session found for this participant.'
+      })
     }
+
+    if (presenceSeconds !== undefined && verifiedDurationSec > 0 && presenceSeconds > (verifiedDurationSec + 5)) {
+      console.warn(`[Attendance Security] Forged duration rejected: presenceSeconds (${presenceSeconds}) > server connection (${verifiedDurationSec}s)`)
+      return res.status(400).json({ message: 'Forged duration rejected: presenceSeconds exceeds server-verified connection duration.' })
+    }
+
+    // 4. Duplicate attendance update prevention
+    const submissionSignature = `${verifiedDurationSec}:${isFinalSubmit}:${cameraPermission}`
+    if (isDuplicateAttendanceUpdate(targetMeetingId, req.user.id, submissionSignature)) {
+      console.log(`[Attendance Tracker] Duplicate attendance update skipped for meeting=${targetMeetingId}, user=${req.user.id}`)
+      return res.status(200).json({ message: 'Attendance recorded successfully.', duplicate: true })
+    }
+
+    // 5. Final stored presence is strictly the server-verified duration — NEVER req.body.presenceSeconds
+    let finalPresence = verifiedDurationSec
+    let finalCameraPermission = (existingRecord && !req.body.forceOverwrite)
+      ? (existingRecord.camera_permission || Boolean(cameraPermission))
+      : Boolean(cameraPermission)
+
+    console.log('[Attendance Backend Received]', {
+      meetingId: targetMeetingId,
+      userId: req.user.id,
+      verifiedDurationSec,
+      incomingDuration,
+      isFinalSubmit: isFinalSubmit === true
+    })
 
     // Clamp to sane values
-    finalPresence = Math.max(0, finalPresence)
+    finalPresence = Math.max(0, Math.min(finalPresence, totalMeetingSec > 0 ? totalMeetingSec : finalPresence))
 
-    // Total meeting duration from DB timestamps (started_at to ended_at/now)
-    let totalMeetingSec = 0
-    if (meetingCheck) {
-      const start = parseUtcDate(meetingCheck.started_at || meetingCheck.created_at)
-      const end = parseUtcDate(meetingCheck.ended_at || new Date().toISOString())
-      if (start && end) {
-        totalMeetingSec = Math.max(1, Math.round((end.getTime() - start.getTime()) / 1000))
-      }
-    }
-    // Fallback if meeting timestamps were missing: use maximum of recorded duration or incoming duration (do not accumulate denominator)
+    // Fallback if meeting timestamps were missing
     if (totalMeetingSec <= 0) {
       totalMeetingSec = Math.max(existingRecord?.meeting_duration_seconds || 0, incomingDuration || 0, finalPresence, 1)
     }
@@ -3028,7 +3087,8 @@ export const submitAttendance = async (req, res) => {
           presence_seconds: finalPresence,
           attendance_percentage: finalPercentage,
           status: finalStatus,
-          camera_permission: finalCameraPermission
+          camera_permission: finalCameraPermission,
+          updated_at: new Date().toISOString()
         },
         {
           onConflict: 'meeting_id,user_id'

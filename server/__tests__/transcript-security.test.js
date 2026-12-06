@@ -240,7 +240,7 @@ describe('Meetly AI — Transcript Security and Authority Test Suite', () => {
     setDatabaseClient({ from: mockFrom })
     process.env.GROQ_API_KEY = 'test-mock-groq-key'
     process.env.AI_CHAT_API_KEY = 'test-mock-ai-chat-key'
-    process.env.AI_CHAT_MODEL = 'llama-3.3-70b-versatile'
+    process.env.AI_CHAT_MODEL = 'openai/gpt-oss-120b'
   })
 
   afterEach(() => {

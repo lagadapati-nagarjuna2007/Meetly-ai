@@ -7,7 +7,9 @@ import {
   activateMeeting,
   endMeeting,
   extendMeeting,
-  triggerMeetingExpiration
+  triggerMeetingExpiration,
+  setCloudflareService,
+  resetCloudflareService
 } from '../controllers/meetingController.js'
 import {
   expireMeetingNow,
@@ -83,6 +85,7 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
         let inFilters = {}
         let gtFilters = {}
         let lteFilters = {}
+        let ltFilters = {}
         let isFilters = {}
         let notFilters = []
         let orClauses = []
@@ -112,10 +115,16 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
             gtFilters[field] = val
             return query
           },
+          lt: (field, val) => {
+            ltFilters[field] = val
+            return query
+          },
           lte: (field, val) => {
             lteFilters[field] = val
             return query
           },
+          order: () => query,
+          limit: () => query,
           not: (field, operator, val) => {
             notFilters.push({ field, operator, val })
             return query
@@ -197,6 +206,8 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
                 if (filters.meeting_id && m.meeting_id !== filters.meeting_id) match = false
                 if (filters.meeting_code && m.meeting_code !== filters.meeting_code) match = false
                 if (filters.meeting_status && m.meeting_status !== filters.meeting_status) match = false
+                if (filters.host_id && m.host_id !== filters.host_id) match = false
+                if (ltFilters.created_at && (!m.created_at || m.created_at >= ltFilters.created_at)) match = false
                 if (match) return { data: { ...m }, error: null }
               }
               return { data: null, error: null }
@@ -262,8 +273,11 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
                 let match = true
                 if (filters.meeting_status && m.meeting_status !== filters.meeting_status) match = false
                 if (filters.is_deleted !== undefined && m.is_deleted !== filters.is_deleted) match = false
+                if (filters.host_id && m.host_id !== filters.host_id) match = false
                 if (lteFilters.scheduled_end_time && (!m.scheduled_end_time || m.scheduled_end_time > lteFilters.scheduled_end_time)) match = false
                 if (gtFilters.scheduled_end_time && (!m.scheduled_end_time || m.scheduled_end_time <= gtFilters.scheduled_end_time)) match = false
+                if (ltFilters.created_at && (!m.created_at || m.created_at >= ltFilters.created_at)) match = false
+                if (ltFilters.scheduled_end_time && (!m.scheduled_end_time || m.scheduled_end_time >= ltFilters.scheduled_end_time)) match = false
                 for (const notFilter of notFilters) {
                   if (notFilter.field === 'scheduled_end_time' && notFilter.operator === 'is' && notFilter.val === null) {
                     if (m.scheduled_end_time == null) match = false
@@ -331,6 +345,21 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
     }
   }
 
+  const mockCloudflareService = {
+    isConfigured: () => true,
+    createMeeting: async (params) => ({
+      id: `cf-mtg-mock-${Math.random().toString(36).slice(2)}`,
+      name: params?.name || 'mock-cf-meeting'
+    }),
+    addParticipant: async (meetingId, params) => ({
+      participantId: `cf-part-mock-${Math.random().toString(36).slice(2)}`,
+      token: 'mock-cf-token-fixed-abc'
+    }),
+    removeParticipant: async () => ({ success: true }),
+    endMeeting: async () => ({ success: true }),
+    refreshToken: async () => ({ token: 'mock-cf-refreshed-token' })
+  }
+
   let mockDb = null
   let originalSupabaseFrom = null
   let originalSupabaseRpc = null
@@ -345,6 +374,7 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
 
     mockDb = createMockDatabase()
     setDatabaseClient(mockDb)
+    setCloudflareService(mockCloudflareService)
 
     originalSupabaseFrom = supabase.from
     originalSupabaseRpc = supabase.rpc
@@ -359,11 +389,17 @@ describe('Meetly AI — Meeting Duration, Scheduled Deadline & Extension Suite',
     process.env.LIVEKIT_API_KEY = 'devkey'
     process.env.LIVEKIT_API_SECRET = 'secret12345678901234567890123456789012'
     process.env.LIVEKIT_URL = 'wss://livekit.test'
+
+    // Mock Cloudflare environment variables
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'test-cf-account'
+    process.env.CLOUDFLARE_REALTIME_APP_ID = 'test-cf-app'
+    process.env.CLOUDFLARE_API_TOKEN = 'test-cf-token'
   })
 
   afterEach(() => {
     stopMeetingExpirationWorker()
     resetDatabaseClient()
+    resetCloudflareService()
     supabase.from = originalSupabaseFrom
     supabase.rpc = originalSupabaseRpc
   })

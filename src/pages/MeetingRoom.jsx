@@ -44,14 +44,6 @@ import {
   shouldMountProvider
 } from '../components/meeting/providerSelectionUtils'
 import { useScreenRecorder } from '../hooks/useScreenRecorder'
-import {
-  resolveMediaUserId,
-  resolveInitialMediaState,
-  applyInitialMediaState,
-  toggleMicrophoneState,
-  toggleCameraState,
-  syncAndEnforceMediaState
-} from '../utils/mediaPreferences'
 import { mergeIntervals } from '../utils/durationHelper'
 
 const EMOJI_CATEGORIES = [
