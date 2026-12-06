@@ -24,7 +24,7 @@ const limitHandler = (req, res) => {
 // Route-specific rate limiters
 const signupLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, handler: limitHandler })
 const loginLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, handler: limitHandler })
-const googleLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, handler: limitHandler })
+const googleLimiter = rateLimit({ windowMs: 60 * 1000, max: 40, handler: limitHandler })
 const forgotPasswordLimiter = rateLimit({ windowMs: 60 * 1000, max: 3, handler: limitHandler })
 const resendOtpLimiter = rateLimit({ windowMs: 60 * 1000, max: 1, handler: limitHandler })
 const verifyOtpLimiter = rateLimit({ windowMs: 60 * 1000, max: 5, handler: limitHandler })
