@@ -139,10 +139,16 @@ const isMainModule =
 let io = null
 
 if (isMainModule) {
+  const enableBackgroundWorkers = process.env.ENABLE_BACKGROUND_WORKERS !== 'false'
+
   const httpServer = app.listen(PORT, () => {
     console.log(`[Meetly AI Backend] server successfully listening on port ${PORT}`)
-    startRetentionCleanup()
-    startRecordingRetentionCleanup()
+    if (enableBackgroundWorkers) {
+      startRetentionCleanup()
+      startRecordingRetentionCleanup()
+    } else {
+      console.log('[Meetly AI Backend] Background workers disabled (ENABLE_BACKGROUND_WORKERS=false)')
+    }
   })
 
   // Configure Socket.IO server
@@ -153,7 +159,9 @@ if (isMainModule) {
     }
   })
   app.set('io', io)
-  initMeetingExpirationWorker(io)
+  if (enableBackgroundWorkers) {
+    initMeetingExpirationWorker(io)
+  }
 }
 
 // Active socket room tracking — multi-tab/multi-socket aware.
