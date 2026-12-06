@@ -1019,10 +1019,17 @@ export default function Report() {
                       <span className="text-[9px] text-gray-500 font-semibold mt-0.5">{log.time}</span>
                     </div>
 
-                    {/* Text sentence */}
-                    <p className="text-xs text-gray-300 font-medium leading-relaxed flex-1">
-                      {log.text}
-                    </p>
+                    {/* Text sentence + optional original language line */}
+                    <div className="flex-1 space-y-1">
+                      <p className="text-xs text-gray-300 font-medium leading-relaxed">
+                        {log.text}
+                      </p>
+                      {log.originalText && log.originalText !== log.text && (
+                        <p className="text-[11px] text-gray-500 italic leading-relaxed">
+                          [{log.language || 'Original'}] {log.originalText}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 ))
               ) : (

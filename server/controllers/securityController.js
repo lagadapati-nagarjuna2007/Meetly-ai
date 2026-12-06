@@ -36,6 +36,33 @@ const isUuid = (val) => {
   return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(val)
 }
 
+const invalidateUserRoomSockets = (req, roomName, userId) => {
+  try {
+    const io = req.app.get('io')
+    const roomUserSockets = req.app.get('roomUserSockets')
+    if (!io || !roomUserSockets || !roomName || !userId) return
+    const userMap = roomUserSockets.get(roomName)
+    if (!userMap) return
+    const userKey = String(userId).trim().toLowerCase()
+    const userSockets = userMap.get(userKey)
+    if (!userSockets) return
+    for (const sId of Array.from(userSockets)) {
+      const targetSocket = io.sockets?.sockets?.get(sId)
+      if (targetSocket) {
+        if (targetSocket.data) {
+          targetSocket.data.verifiedMeeting = null
+        }
+        targetSocket.leave(roomName)
+      }
+      userSockets.delete(sId)
+    }
+    if (userSockets.size === 0) userMap.delete(userKey)
+    if (userMap.size === 0) roomUserSockets.delete(roomName)
+  } catch (err) {
+    console.warn('[Security] Socket invalidation warning:', err.message)
+  }
+}
+
 // Pluggable Cloudflare service reference allowing test dependency injection
 let cloudflareService = {
   isConfigured: isCloudflareConfigured,
@@ -682,12 +709,13 @@ export const banDevice = async (req, res) => {
       }
     }
 
-    // 3. Emit Socket.IO events (Post-Commit)
+    // 3. Emit Socket.IO events (Post-Commit) and invalidate cached socket authorization
     const io = req.app.get('io')
     if (io) {
       io.to(meeting.room_name).emit('participant_banned', { userId })
       io.to(meeting.room_name).emit('participant_removed', { userId })
     }
+    invalidateUserRoomSockets(req, meeting.room_name, userId)
 
     // 4. Structured audit log
     logAudit({
@@ -857,11 +885,12 @@ export const removeParticipant = async (req, res) => {
       }
     }
 
-    // 3. Emit Socket.IO event (Post-Commit)
+    // 3. Emit Socket.IO event (Post-Commit) and invalidate cached socket authorization
     const io = req.app.get('io')
     if (io) {
       io.to(meeting.room_name).emit('participant_removed', { userId })
     }
+    invalidateUserRoomSockets(req, meeting.room_name, userId)
 
     // 4. Structured audit log
     logAudit({

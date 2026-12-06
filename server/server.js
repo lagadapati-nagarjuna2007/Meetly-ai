@@ -455,6 +455,13 @@ io.on('connection', (socket) => {
       return
     }
 
+    // Invalidate previous room authorization if socket switches rooms
+    if (currentRoom && currentRoom !== roomName) {
+      socket.leave(currentRoom)
+      removeSocketPresence(currentRoom, currentUserId, socket.id)
+      socket.data.verifiedMeeting = null
+    }
+
     currentRoom = roomName
     currentUserId = joinedUserId || null
     socket.join(roomName)
@@ -478,6 +485,7 @@ io.on('connection', (socket) => {
       .maybeSingle()
       .then(async ({ data: meeting, error: mtgErr }) => {
         if (isRoomChatEnded(roomName) || (meeting && (meeting.is_deleted || meeting.meeting_status === 'Ended'))) {
+          socket.data.verifiedMeeting = null
           clearMeetingChat(roomName)
           socket.emit('chat:cleared')
           if (typeof callback === 'function') callback({ success: false, ended: true })
@@ -517,6 +525,7 @@ io.on('connection', (socket) => {
 
             if (isBanned) {
               console.log(`[Security Socket] Banned/removed participant ${joinedUserId} attempted to join room ${roomName}. Rejecting.`)
+              socket.data.verifiedMeeting = null
               socket.leave(roomName)
               removeSocketPresence(roomName, joinedUserId, socket.id)
               socket.emit('participant_banned', { userId: joinedUserId })
@@ -537,6 +546,13 @@ io.on('connection', (socket) => {
           })
 
           if (restored.authorized) {
+            socket.data.verifiedMeeting = {
+              roomName,
+              meetingId: meeting.meeting_id,
+              userId: joinedUserId,
+              isHost: restored.isHost,
+              meeting
+            }
             const initPayload = {
               policy: restored.policy,
               isHost: restored.isHost,
@@ -549,8 +565,11 @@ io.on('connection', (socket) => {
             if (typeof callback === 'function') {
               callback({ success: true, ...initPayload })
             }
-          } else if (typeof callback === 'function') {
-            callback({ success: false, error: restored.reason })
+          } else {
+            socket.data.verifiedMeeting = null
+            if (typeof callback === 'function') {
+              callback({ success: false, error: restored.reason })
+            }
           }
         } else if (typeof callback === 'function') {
           callback({ success: true, messages: [] })
@@ -636,6 +655,7 @@ io.on('connection', (socket) => {
       )
 
       if (verified.ended) {
+        socket.data.verifiedMeeting = null
         socket.emit('chat:cleared')
         if (typeof callback === 'function') {
           callback({
@@ -653,6 +673,7 @@ io.on('connection', (socket) => {
       }
 
       if (!verified.authorized) {
+        socket.data.verifiedMeeting = null
         if (typeof callback === 'function') {
           callback({
             success: false,
@@ -673,6 +694,13 @@ io.on('connection', (socket) => {
       currentUserId = verified.userId
       socket.join(roomName)
       addSocketPresence(roomName, verified.userId, socket.id)
+      socket.data.verifiedMeeting = {
+        roomName,
+        meetingId: verified.meeting.meeting_id,
+        userId: verified.userId,
+        isHost: verified.isHost,
+        meeting: verified.meeting
+      }
 
       const payload = {
         policy: verified.policy,
@@ -718,10 +746,45 @@ io.on('connection', (socket) => {
         return
       }
 
-      const claimedSenderId = currentUserId || data.senderId
-      const verified = await verifySocketMeetingParticipant(socket, roomName, claimedSenderId, token)
+      if (isRoomChatEnded(roomName)) {
+        socket.data.verifiedMeeting = null
+        socket.emit('chat:cleared')
+        const endError = 'This meeting has ended.'
+        if (typeof callback === 'function') callback({ success: false, ended: true, error: endError })
+        socket.emit('chat:error', { error: endError })
+        return
+      }
+
+      const cachedAuth = socket.data?.verifiedMeeting
+      let verified
+      if (
+        cachedAuth &&
+        cachedAuth.roomName === roomName &&
+        cachedAuth.userId &&
+        isUserConnected(roomName, cachedAuth.userId)
+      ) {
+        verified = {
+          authorized: true,
+          ended: false,
+          userId: cachedAuth.userId,
+          meeting: cachedAuth.meeting
+        }
+      } else {
+        const claimedSenderId = currentUserId || data.senderId
+        verified = await verifySocketMeetingParticipant(socket, roomName, claimedSenderId, token)
+        if (verified.authorized) {
+          socket.data.verifiedMeeting = {
+            roomName,
+            meetingId: verified.meeting.meeting_id,
+            userId: verified.userId,
+            isHost: verified.isHost,
+            meeting: verified.meeting
+          }
+        }
+      }
 
       if (verified.ended) {
+        socket.data.verifiedMeeting = null
         socket.emit('chat:cleared')
         const endError = 'This meeting has ended.'
         if (typeof callback === 'function') callback({ success: false, ended: true, error: endError })
@@ -730,6 +793,7 @@ io.on('connection', (socket) => {
       }
 
       if (!verified.authorized) {
+        socket.data.verifiedMeeting = null
         const authError = verified.reason || 'You are not authorized to send messages in this meeting.'
         if (typeof callback === 'function') callback({ success: false, error: authError })
         socket.emit('chat:error', { error: authError })
@@ -877,40 +941,22 @@ io.on('connection', (socket) => {
     }
   })
 
-  // Legacy chat message broadcasting
-  socket.on('send_message', (data) => {
-    const timestamp = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
-    io.to(data.roomName).emit('receive_message', {
-      name: data.name,
-      text: data.text,
-      timestamp
-    })
-  })
-
-  // Typing state broadcasting
+  // Typing state broadcasting (scoped to socket's joined room)
   socket.on('typing', (data) => {
-    socket.to(data.roomName).emit('typing', {
-      name: data.name,
-      isTyping: data.isTyping
-    })
+    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
+    if (targetRoom && data?.roomName === targetRoom) {
+      socket.to(targetRoom).emit('typing', {
+        name: data.name,
+        isTyping: data.isTyping
+      })
+    }
   })
 
-  // Host locked room trigger
-  socket.on('lock_meeting', (data) => {
-    io.to(data.roomName).emit('meeting_locked', { isLocked: data.isLocked })
-  })
-
-  // Remove participant trigger
-  socket.on('remove_participant_from_meeting', (data) => {
-    const timestamp = new Date().toISOString()
-    console.log(`[Audit Log] Action: Participant Removed | Timestamp: ${timestamp} | MeetingCode: ${data.roomName} | HostId: ${socket.id} | ParticipantId: ${data.userId}`)
-    io.to(data.roomName).emit('participant_removed', { userId: data.userId })
-  })
-
-  // Reaction broadcasting
+  // Reaction broadcasting (scoped to socket's joined room)
   socket.on('send_reaction', (data) => {
-    if (data && data.roomName) {
-      io.to(data.roomName).emit('participant_reaction', {
+    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
+    if (targetRoom && data?.roomName === targetRoom) {
+      io.to(targetRoom).emit('participant_reaction', {
         identity: data.identity,
         senderName: data.senderName,
         reaction: data.reaction
@@ -918,10 +964,11 @@ io.on('connection', (socket) => {
     }
   })
 
-  // Raise hand broadcasting
+  // Raise hand broadcasting (scoped to socket's joined room)
   socket.on('toggle_raise_hand', (data) => {
-    if (data && data.roomName) {
-      io.to(data.roomName).emit('participant_raise_hand', {
+    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
+    if (targetRoom && data?.roomName === targetRoom) {
+      io.to(targetRoom).emit('participant_raise_hand', {
         identity: data.identity,
         senderName: data.senderName,
         raised: data.raised
@@ -929,10 +976,11 @@ io.on('connection', (socket) => {
     }
   })
 
-  // Status change broadcasting (e.g., Be Right Back)
+  // Status change broadcasting (scoped to socket's joined room)
   socket.on('toggle_status', (data) => {
-    if (data && data.roomName) {
-      io.to(data.roomName).emit('participant_status_change', {
+    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
+    if (targetRoom && data?.roomName === targetRoom) {
+      io.to(targetRoom).emit('participant_status_change', {
         identity: data.identity,
         senderName: data.senderName,
         status: data.status
@@ -940,17 +988,9 @@ io.on('connection', (socket) => {
     }
   })
 
-  // Host ended room trigger
-  socket.on('end_meeting', (roomName) => {
-    if (roomName) {
-      clearMeetingChat(roomName)
-      io.to(roomName).emit('chat:cleared')
-      io.to(roomName).emit('meeting_ended')
-    }
-  })
-
   // Socket Disconnect — multi-socket-aware with grace period + race-safe host transfer
   socket.on('disconnect', () => {
+    socket.data.verifiedMeeting = null
     if (!currentRoom) return
 
     const roomName = currentRoom

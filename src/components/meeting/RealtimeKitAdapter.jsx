@@ -368,6 +368,14 @@ export function RealtimeKitInner({
       forceTrackUpdate()
     }
 
+    const handleSelfAudioUpdate = (payload) => {
+      const enabled = payload && typeof payload.audioEnabled === 'boolean'
+        ? payload.audioEnabled
+        : Boolean(meeting.self?.audioEnabled)
+      setMicActive(enabled)
+      forceTrackUpdate()
+    }
+
     const onParticipantsUpdate = () => {
       if (meeting.participants?.joined) {
         listenerManagerRef.current?.reconcile(meeting.participants.joined)
@@ -379,7 +387,7 @@ export function RealtimeKitInner({
     meeting.self?.on?.('roomLeft', onRoomLeft)
     meeting.self?.on?.('waitlisted', onWaitlisted)
     meeting.self?.on?.('videoUpdate', handleUpdate)
-    meeting.self?.on?.('audioUpdate', handleUpdate)
+    meeting.self?.on?.('audioUpdate', handleSelfAudioUpdate)
     meeting.self?.on?.('screenShareUpdate', handleUpdate)
 
     meeting.participants?.joined?.on?.('participantJoined', onParticipantJoined)
@@ -396,7 +404,7 @@ export function RealtimeKitInner({
       meeting.self?.removeListener?.('roomLeft', onRoomLeft)
       meeting.self?.removeListener?.('waitlisted', onWaitlisted)
       meeting.self?.removeListener?.('videoUpdate', handleUpdate)
-      meeting.self?.removeListener?.('audioUpdate', handleUpdate)
+      meeting.self?.removeListener?.('audioUpdate', handleSelfAudioUpdate)
       meeting.self?.removeListener?.('screenShareUpdate', handleUpdate)
 
       meeting.participants?.joined?.removeListener?.('participantJoined', onParticipantJoined)

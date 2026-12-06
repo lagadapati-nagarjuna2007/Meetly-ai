@@ -295,27 +295,53 @@ export const getMeetingTranscriptText = async (req, res) => {
       }
     }
 
-    const { data: chunks, error: fetchErr } = await supabase
+    let { data: chunks, error: fetchErr } = await supabase
       .from('meeting_transcripts')
-      .select('id, speaker_name, transcript, english_transcript, created_at')
+      .select('id, speaker_name, transcript, english_transcript, language, chunk_started_at, created_at')
       .eq('meeting_id', targetMeetingId)
+      .order('chunk_started_at', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: true })
+
+    // Backward-compatible fallback if chunk_started_at/language columns are not migrated yet
+    if (fetchErr && (fetchErr.code === 'PGRST204' || fetchErr.code === '42703' || (fetchErr.message || '').includes('chunk_started_at'))) {
+      const fallbackRes = await supabase
+        .from('meeting_transcripts')
+        .select('id, speaker_name, transcript, english_transcript, created_at')
+        .eq('meeting_id', targetMeetingId)
+        .order('created_at', { ascending: true })
+      chunks = fallbackRes.data
+      fetchErr = fallbackRes.error
+    }
 
     if (fetchErr) throw fetchErr
 
+    // Chronological sort by chunk_started_at (fallback created_at)
+    const sortedChunks = [...(chunks || [])].sort((a, b) => {
+      const tA = new Date(a.chunk_started_at || a.created_at || 0).getTime()
+      const tB = new Date(b.chunk_started_at || b.created_at || 0).getTime()
+      if (tA !== tB) return tA - tB
+      return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    })
+
     // Prefer english_transcript for AI chat context so the LLM sees clean English.
     // Falls back to raw transcript for old rows or chunks where translation was unavailable.
-    const transcriptText = (chunks || [])
+    const transcriptText = sortedChunks
       .map(c => `${c.speaker_name}: ${c.english_transcript || c.transcript}`)
       .join('\n')
 
-    const structuredChunks = (chunks || []).map((c) => {
-      const createdAt = c.created_at ? new Date(c.created_at) : new Date()
+    const structuredChunks = sortedChunks.map((c) => {
+      const timeSource = c.chunk_started_at || c.created_at
+      const ts = timeSource ? new Date(timeSource) : new Date()
+      const englishText = c.english_transcript || c.transcript || ''
+      const originalText = c.transcript || englishText
       return {
         id: c.id,
         speaker: c.speaker_name || 'Participant',
-        text: c.english_transcript || c.transcript || '',
-        time: createdAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+        text: englishText,
+        originalText,
+        language: c.language || null,
+        time: ts.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        chunkStartedAt: c.chunk_started_at || null,
         createdAt: c.created_at
       }
     })

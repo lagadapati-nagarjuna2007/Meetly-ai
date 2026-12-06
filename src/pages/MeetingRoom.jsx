@@ -290,6 +290,7 @@ function MeetingRoomInner() {
   const userIdRef = useRef(user?.id)
   userIdRef.current = user?.id
   const [typingUsers, setTypingUsers] = useState({})
+  const lastSyncedRoomKeyRef = useRef(null)
   const socket = useRef(null)
   const handleLeaveWithAttendanceRef = useRef(null)
 
@@ -608,11 +609,16 @@ function MeetingRoomInner() {
         setActiveChatConvTab('everyone')
       })
 
-      const syncRoomAndChat = () => {
+      const syncRoomAndChat = (forceSync = false) => {
         if (!socket.current) return
         setSocketReady((v) => v + 1)
         const currentToken = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
         const latestUserId = userIdRef.current
+        const syncKey = `${meetingData.room_name}:${latestUserId || 'anon'}:${socket.current.id || 'pending'}`
+        if (!forceSync && lastSyncedRoomKeyRef.current === syncKey) {
+          return
+        }
+        lastSyncedRoomKeyRef.current = syncKey
         socket.current.emit('join_room', {
           roomName: meetingData.room_name,
           userId: latestUserId,
@@ -646,9 +652,11 @@ function MeetingRoomInner() {
         }
       }
 
-      // 2. Register room immediately and on every socket reconnect
-      syncRoomAndChat()
-      socket.current.on('connect', syncRoomAndChat)
+      // 2. Register room on socket connect/reconnect
+      if (socket.current.connected) {
+        syncRoomAndChat()
+      }
+      socket.current.on('connect', () => syncRoomAndChat(true))
 
       // WebSocket listeners
       socket.current.on('receive_message', (msg) => {
@@ -906,6 +914,9 @@ function MeetingRoomInner() {
   // Re-sync room presence and chat history once user.id, socketReady, or cloudflareToken is ready
   useEffect(() => {
     if (!socket.current || !meetingData?.room_name || !user?.id) return
+    const syncKey = `${meetingData.room_name}:${user.id}:${socket.current.id || 'pending'}`
+    if (lastSyncedRoomKeyRef.current === syncKey) return
+    lastSyncedRoomKeyRef.current = syncKey
     const currentToken = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
     socket.current.emit('join_room', {
       roomName: meetingData.room_name,

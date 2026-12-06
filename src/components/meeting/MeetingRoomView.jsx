@@ -325,6 +325,8 @@ export default function MeetingRoomView({
   const isTranscriptAbortedRef = useRef(false)
   const activeTranscriptUploadsRef = useRef(0)
   const transcriptQueueRef = useRef(null)
+  const transcriptRateLimitUntilRef = useRef(0)
+  const currentChunkStartedAtRef = useRef(null)
   if (!transcriptQueueRef.current) {
     transcriptQueueRef.current = createTranscriptUploadQueue({ defaultMaxWaitMs: 1500, pollIntervalMs: 50 })
   }
@@ -1567,8 +1569,35 @@ export default function MeetingRoomView({
         console.log('[AI Attendance] beforeunload | facePresence:', effectivePresence, 's | duration:', duration, 's | %:', percentage.toFixed(2))
 
         const apiUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/meetings/attendance`
-        const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
-        navigator.sendBeacon(apiUrl, blob)
+        const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
+        const headers = { 'Content-Type': 'application/json' }
+        if (token) headers['Authorization'] = `Bearer ${token}`
+
+        try {
+          fetch(apiUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            keepalive: true,
+            credentials: 'include'
+          })
+            .then((res) => {
+              if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`)
+              }
+            })
+            .catch(() => {
+              if (navigator.sendBeacon) {
+                const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
+                navigator.sendBeacon(apiUrl, blob)
+              }
+            })
+        } catch (_) {
+          if (navigator.sendBeacon) {
+            const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
+            navigator.sendBeacon(apiUrl, blob)
+          }
+        }
       }
     }
 
@@ -1634,40 +1663,50 @@ export default function MeetingRoomView({
         console.log('[AI Attendance] unmount | facePresence:', effectivePresence, 's | duration:', duration, 's | %:', percentage.toFixed(2))
 
         const apiUrl = `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/meetings/attendance`
-        if (navigator.sendBeacon) {
-          const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
-          navigator.sendBeacon(apiUrl, blob)
-        } else {
-          const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
-          const headers = { 'Content-Type': 'application/json' }
-          if (token) headers['Authorization'] = `Bearer ${token}`
+        const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
+        const headers = { 'Content-Type': 'application/json' }
+        if (token) headers['Authorization'] = `Bearer ${token}`
 
+        try {
           fetch(apiUrl, {
             method: 'POST',
             headers,
             body: JSON.stringify(payload),
             keepalive: true,
             credentials: 'include'
-          }).catch(err => {
-            console.error('[AI Attendance] Unmount background upload failed:', err)
           })
+            .then((res) => {
+              if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`)
+              }
+            })
+            .catch((err) => {
+              console.warn('[AI Attendance] Unmount keepalive upload failed, attempting sendBeacon fallback:', err?.message || err)
+              if (navigator.sendBeacon) {
+                const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
+                navigator.sendBeacon(apiUrl, blob)
+              }
+            })
+        } catch (err) {
+          console.error('[AI Attendance] Unmount background upload failed:', err)
+          if (navigator.sendBeacon) {
+            const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' })
+            navigator.sendBeacon(apiUrl, blob)
+          }
         }
       }
     }
   }, [finalizeAttendanceState, getConnectedDurationSeconds])
 
-  // Transcript chunk collection
+  // Transcript chunk collection (strictly mute-aware: stops if mic state is unknown, disconnected, or muted)
   useEffect(() => {
-    const isConnected = connectionState === 'connected' || roomState === 'connected' || roomState === 'joined'
-    console.log('[AI Analyzer Debug] useEffect triggered. conditions check:', {
-      hasMeetingData: !!meetingData,
-      enable_ai_analyzer: meetingData?.enable_ai_analyzer,
-      roomState,
-      connectionState,
-      isConnected
-    })
+    const isConnected = connectionState === 'connected' && (roomState === 'connected' || roomState === 'joined')
+    const sdkAudioEnabled = room?.self ? room.self.audioEnabled === true : localParticipant?.audioEnabled === true
+    const isMicExplicitlyUnmuted = micActive === true && sdkAudioEnabled === true
+    const isAllowedByMutePolicy = Boolean(isHostProp) || !meetingData?.mute_all_enabled
 
-    if (!meetingData || !meetingData.enable_ai_analyzer || !isConnected) {
+    if (!meetingData || !meetingData.enable_ai_analyzer || !isConnected || !isMicExplicitlyUnmuted || !isAllowedByMutePolicy) {
+      stopTranscriptCapture()
       return
     }
 
@@ -1760,41 +1799,72 @@ export default function MeetingRoomView({
             return
           }
 
-          // If aborted while analyzing volume, skip upload
+          // If aborted while analyzing volume or rate-limited, skip upload
           if (isTranscriptAbortedRef.current) {
             console.log('[AI Analyzer] Transcript capture was aborted. Skipping chunk upload.')
             return
           }
+          if (Date.now() < transcriptRateLimitUntilRef.current) {
+            console.warn('[AI Analyzer] Skipping chunk upload during Groq 429 cooldown.')
+            return
+          }
 
-          // Send to backend via multipart/form-data
-          const formData = new FormData()
-          formData.append('file', audioBlob, 'audio.webm')
-          formData.append('meetingId', meetingData.meeting_id)
-          formData.append('speakerName', user?.full_name || user?.name || 'Anonymous')
-          if (user?.id) {
-            formData.append('speakerUserId', user.id)
+          const clientChunkId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+          const chunkStartedAt = currentChunkStartedAtRef.current || new Date().toISOString()
+
+          const buildFormData = () => {
+            const fd = new FormData()
+            fd.append('file', audioBlob, 'audio.webm')
+            fd.append('meetingId', meetingData.meeting_id)
+            fd.append('speakerName', user?.full_name || user?.name || 'Anonymous')
+            fd.append('clientChunkId', clientChunkId)
+            fd.append('chunkStartedAt', chunkStartedAt)
+            if (user?.id) {
+              fd.append('speakerUserId', user.id)
+            }
+            return fd
           }
 
           const queue = transcriptQueueRef.current
           const uploadTicket = queue ? queue.startUpload() : null
           activeTranscriptUploadsRef.current = queue ? queue.getActiveCount() : activeTranscriptUploadsRef.current + 1
 
-          try {
-            console.log('[AI Analyzer] Uploading transcript chunk...')
-            console.log(`[Transcript Queue] Active uploads: ${activeTranscriptUploadsRef.current}`)
+          const attemptUpload = async () => {
             const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
             const headers = {}
             if (token) headers['Authorization'] = `Bearer ${token}`
-
             const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-            const res = await fetch(`${apiUrl}/api/meetings/transcript`, {
+            return fetch(`${apiUrl}/api/meetings/transcript`, {
               method: 'POST',
               headers,
-              body: formData,
-              credentials: 'include', // Sent with session auth cookies
+              body: buildFormData(),
+              credentials: 'include',
               signal: uploadTicket?.signal
             })
-            if (!res.ok) {
+          }
+
+          try {
+            console.log('[AI Analyzer] Uploading transcript chunk...', clientChunkId)
+            let res = await attemptUpload()
+
+            // Single transient retry (502/504) reusing the exact same clientChunkId
+            if ((res.status === 502 || res.status === 504) && !isTranscriptAbortedRef.current) {
+              console.warn(`[AI Analyzer] Transient HTTP ${res.status}, retrying once with same clientChunkId=${clientChunkId}`)
+              await new Promise((r) => setTimeout(r, 1000))
+              if (!isTranscriptAbortedRef.current) {
+                res = await attemptUpload()
+              }
+            }
+
+            if (res.status === 429) {
+              const retryAfterSec = parseInt(res.headers.get('Retry-After') || '20', 10)
+              const cooldownMs = (!Number.isNaN(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec : 20) * 1000
+              transcriptRateLimitUntilRef.current = Date.now() + cooldownMs
+              console.warn(`[AI Analyzer] Rate limited (429). Cooling down for ${cooldownMs}ms.`)
+            } else if (!res.ok) {
               console.error('[AI Analyzer] Upload failed. Server returned status:', res.status, await res.text())
             } else {
               console.log('[AI Analyzer] Upload successful')
@@ -1802,8 +1872,20 @@ export default function MeetingRoomView({
           } catch (uploadErr) {
             if (uploadErr?.name === 'AbortError') {
               console.log('[AI Analyzer] Transcript chunk upload aborted on shutdown/timeout.')
-            } else {
-              console.error('[AI Analyzer] Upload failed. Network error:', uploadErr)
+            } else if (!isTranscriptAbortedRef.current) {
+              // Single transient network retry reusing the exact same clientChunkId
+              try {
+                console.warn(`[AI Analyzer] Network error (${uploadErr.message}), retrying once with same clientChunkId=${clientChunkId}`)
+                await new Promise((r) => setTimeout(r, 1000))
+                if (!isTranscriptAbortedRef.current) {
+                  const retryRes = await attemptUpload()
+                  if (!retryRes.ok) {
+                    console.error('[AI Analyzer] Retry upload failed with status:', retryRes.status)
+                  }
+                }
+              } catch (retryErr) {
+                console.error('[AI Analyzer] Retry upload failed:', retryErr)
+              }
             }
           } finally {
             if (queue && uploadTicket) {
@@ -1818,6 +1900,7 @@ export default function MeetingRoomView({
         }
 
         // Start recording
+        currentChunkStartedAtRef.current = new Date().toISOString()
         mediaRecorder.start()
         console.log('[AI Analyzer] MediaRecorder started')
 
@@ -1826,6 +1909,7 @@ export default function MeetingRoomView({
           if (isTranscriptActiveRef.current && mediaRecorder && mediaRecorder.state === 'recording') {
             console.log('[AI Analyzer] Slicing recorder chunk (15s interval)...')
             mediaRecorder.stop()
+            currentChunkStartedAtRef.current = new Date().toISOString()
             mediaRecorder.start()
           }
         }, 15000) // 15 seconds chunks
@@ -1842,7 +1926,7 @@ export default function MeetingRoomView({
     return () => {
       stopTranscriptCapture()
     }
-  }, [meetingData, roomState, connectionState, user, showToast])
+  }, [meetingData, roomState, connectionState, micActive, localParticipant?.audioEnabled, room?.self?.audioEnabled, isHostProp, user, showToast])
 
   // Timer simulation — effect only; state is declared at the top of this component
   useEffect(() => {

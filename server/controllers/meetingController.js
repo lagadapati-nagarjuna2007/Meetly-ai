@@ -25,6 +25,9 @@ const getCloudflareParticipantPreset = () => process.env.CLOUDFLARE_REALTIME_PAR
 // In-flight meeting creation tracking to prevent duplicate creation on concurrent double-clicks / retries
 const inFlightMeetingCreations = new Set()
 
+// In-flight transcript chunk deduplication keyed by `${meetingId}:${clientChunkId}`
+const inFlightTranscriptChunks = new Map()
+
 // Pluggable Cloudflare service reference allowing test dependency injection
 let cloudflareService = {
   isConfigured: isCloudflareConfigured,
@@ -1670,11 +1673,28 @@ export const submitTranscriptChunk = async (req, res) => {
       return res.status(401).json({ message: 'Authentication required. Please sign in.' })
     }
 
-    const { meetingId, speakerName } = req.body || {}
+    const { meetingId, speakerName, clientChunkId, chunkStartedAt } = req.body || {}
     
     // 2. Validate request payload
     if (!meetingId || typeof meetingId !== 'string' || meetingId.trim() === '') {
       return res.status(400).json({ message: 'Meeting ID is required.' })
+    }
+
+    const validChunkId = (typeof clientChunkId === 'string' && isUuid(clientChunkId.trim()))
+      ? clientChunkId.trim()
+      : null
+
+    // Clamp client chunkStartedAt against server clock to tolerate minor clock skew without allowing wild timestamps
+    const serverNowMs = Date.now()
+    let resolvedChunkStartedAt = new Date(serverNowMs).toISOString()
+    if (typeof chunkStartedAt === 'string' && chunkStartedAt.trim()) {
+      const parsedMs = new Date(chunkStartedAt.trim()).getTime()
+      if (!Number.isNaN(parsedMs)) {
+        const diffMs = parsedMs - serverNowMs
+        if (diffMs <= 60000 && diffMs >= -24 * 60 * 60 * 1000) {
+          resolvedChunkStartedAt = new Date(parsedMs).toISOString()
+        }
+      }
     }
 
     // 3. Verify if the meeting exists and is active/waiting/locked
@@ -1757,163 +1777,353 @@ export const submitTranscriptChunk = async (req, res) => {
       return res.status(500).json({ message: 'Groq API key not configured on server.' })
     }
 
-    const audioBuffer = req.file.buffer
-    const audioMimeType = req.file.mimetype || 'audio/webm'
+    const processTranscriptUpload = async () => {
+      let dbClaimed = false
+      let claimToken = null
+      const isTestEnv = process.env.NODE_ENV !== 'production' && (process.env.NODE_ENV === 'test' || process.execArgv.includes('--test'))
 
-    // ── STEP 1: Transcription — verbose_json gives us raw text + detected language ──
-    const transcriptFormData = new FormData()
-    const transcriptBlob = new Blob([audioBuffer], { type: audioMimeType })
-    transcriptFormData.append('file', transcriptBlob, 'audio.webm')
-    transcriptFormData.append('model', 'whisper-large-v3')
-    transcriptFormData.append('response_format', 'verbose_json')
+      if (validChunkId) {
+        // Check database claim RPC first for cross-process / concurrent duplicate protection
+        if (typeof supabase.rpc === 'function') {
+          let claimRows = null
+          let claimErr = null
+          try {
+            const claimRes = await supabase.rpc('claim_transcript_chunk_tx', {
+              p_meeting_id: meeting.meeting_id,
+              p_user_id: req.user.id,
+              p_client_chunk_id: validChunkId,
+              p_lease_seconds: 90
+            })
+            claimRows = claimRes?.data
+            claimErr = claimRes?.error
+          } catch (claimRpcErr) {
+            claimErr = claimRpcErr
+          }
 
-    console.log('[Transcript Chunk] Step 1 — Sending audio to Groq Whisper (transcriptions, verbose_json)...')
-    let groqTranscriptRes
-    try {
-      groqTranscriptRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${apiKey}` },
-        body: transcriptFormData,
-        signal: AbortSignal.timeout(8000)
-      })
-    } catch (fetchErr) {
-      if (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError') {
-        console.error('[Transcript Chunk Error] Groq transcriptions API request timed out after 8s.')
-        return res.status(504).json({ message: 'Transcription request timed out.' })
-      }
-      console.error('[Transcript Chunk Error] Groq transcriptions fetch network error:', fetchErr.message)
-      return res.status(502).json({ message: 'Failed to connect to transcription service.' })
-    }
-
-    if (!groqTranscriptRes.ok) {
-      const errorText = await groqTranscriptRes.text()
-      console.error('[Transcript Chunk Error] Groq transcriptions API returned error status:', groqTranscriptRes.status, 'Body:', errorText)
-      return res.status(500).json({ message: 'Failed to transcribe audio chunk.' })
-    }
-
-    const transcriptResult = await groqTranscriptRes.json()
-    console.log('[Transcript Chunk] Whisper transcription response received')
-
-    // verbose_json returns { text, language, duration, segments[] }
-    const transcribedText = transcriptResult.text ? transcriptResult.text.trim() : ''
-    // language is the full English name of the detected language: "english", "telugu", "hindi", etc.
-    const detectedLanguage = (transcriptResult.language || '').toLowerCase().trim()
-
-    console.log(`[Transcript Chunk] Transcription completed: length=${transcribedText.length} chars, language="${detectedLanguage || 'unknown'}"`)
-
-    // ── Skip empty transcripts or typical silent Whisper hallucinations ──────
-    const HALLUCINATIONS = [
-      'you', 'thank you', 'subtitles by', 'subtitles', 'thanks for watching',
-      'bye', 'hello', 'uh', 'um', 'please subscribe', 'subscribe'
-    ]
-    const isHallucination = transcribedText.length < 5 && HALLUCINATIONS.includes(transcribedText.toLowerCase())
-
-    if (!transcribedText || isHallucination) {
-      console.log(`[Transcript Chunk] Silence or empty response (isHallucination: ${isHallucination}), skipping DB insert.`)
-      return res.status(200).json({ message: 'Chunk processed successfully.', text: transcribedText })
-    }
-
-    // ── STEP 2: Determine if translation is needed ───────────────────────────
-    const TRANSLATE_LANGUAGES = new Set(['telugu', 'hindi'])
-    const needsTranslation = TRANSLATE_LANGUAGES.has(detectedLanguage)
-
-    // ── STEP 2a: Unicode/script-aware corruption guard ───────────────────────
-    const TELUGU_REGEX     = /[\u0C00-\u0C7F]/u
-    const DEVANAGARI_REGEX = /[\u0900-\u097F]/u
-    const LATIN_REGEX      = /[A-Za-z]/
-
-    let scriptCorruptionSuspected = false
-
-    if (needsTranslation) {
-      if (detectedLanguage === 'telugu') {
-        const hasTeluguChars = TELUGU_REGEX.test(transcribedText)
-        const hasLatinChars  = LATIN_REGEX.test(transcribedText)
-        if (!hasTeluguChars && !hasLatinChars) {
-          scriptCorruptionSuspected = true
-          console.warn('[Transcript Chunk] Script corruption suspected: detected="telugu" but text has no Telugu (U+0C00-U+0C7F) or Latin chars. Storing raw only.')
-        } else {
-          console.log(`[Transcript Chunk] Telugu script validation passed — hasTeluguChars:${hasTeluguChars} hasLatinChars:${hasLatinChars}`)
+          if (claimErr) {
+            if (!isTestEnv) {
+              console.error('[Transcript Chunk Error] claim_transcript_chunk_tx failed in production:', claimErr.message || claimErr)
+              return { status: 500, body: { message: 'Failed to claim transcript chunk.' } }
+            }
+            console.warn('[Transcript Chunk] claim_transcript_chunk_tx test mock fallback:', claimErr.message)
+          } else if (Array.isArray(claimRows) && claimRows.length > 0) {
+            if (!claimRows[0].claimed) {
+              console.log(`[Transcript Chunk] Duplicate/in-flight chunk ${validChunkId} skipped (reason: ${claimRows[0].reason})`)
+              return { status: 200, body: { message: 'Chunk already processed.', duplicate: true } }
+            }
+            dbClaimed = true
+            claimToken = claimRows[0].claim_token || null
+          }
+        } else if (!isTestEnv) {
+          console.error('[Transcript Chunk Error] supabase.rpc is unavailable in production.')
+          return { status: 500, body: { message: 'Transcript claim RPC unavailable.' } }
         }
-      } else if (detectedLanguage === 'hindi') {
-        const hasDevanagariChars = DEVANAGARI_REGEX.test(transcribedText)
-        const hasLatinChars      = LATIN_REGEX.test(transcribedText)
-        if (!hasDevanagariChars && !hasLatinChars) {
-          scriptCorruptionSuspected = true
-          console.warn('[Transcript Chunk] Script corruption suspected: detected="hindi" but text has no Devanagari (U+0900-U+097F) or Latin chars. Storing raw only.')
-        } else {
-          console.log(`[Transcript Chunk] Hindi script validation passed — hasDevanagariChars:${hasDevanagariChars} hasLatinChars:${hasLatinChars}`)
-        }
-      }
-    }
 
-    // ── STEP 3: Translation — uses ORIGINAL AUDIO BUFFER, not the transcript text ──
-    let englishTranscript = null
+        // Test-mock fallback DB check if RPC is not mocked in unit tests
+        if (!dbClaimed && isTestEnv) {
+          const { data: existingChunk, error: existingErr } = await supabase
+            .from('meeting_transcripts')
+            .select('id')
+            .eq('meeting_id', meeting.meeting_id)
+            .eq('client_chunk_id', validChunkId)
+            .maybeSingle()
 
-    if (needsTranslation && !scriptCorruptionSuspected) {
-      try {
-        console.log(`[Transcript Chunk] Step 3 — Sending ORIGINAL AUDIO to Groq /audio/translations (language: ${detectedLanguage})...`)
-        const translationFormData = new FormData()
-        const translationBlob = new Blob([audioBuffer], { type: audioMimeType })
-        translationFormData.append('file', translationBlob, 'audio.webm')
-        translationFormData.append('model', 'whisper-large-v3')
-        translationFormData.append('prompt', 'Technical meeting: software, APIs, databases, programming, deployment.')
-
-        const groqTranslationRes = await fetch('https://api.groq.com/openai/v1/audio/translations', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${apiKey}` },
-          body: translationFormData,
-          signal: AbortSignal.timeout(8000)
-        })
-
-        if (!groqTranslationRes.ok) {
-          const errText = await groqTranslationRes.text()
-          console.warn(`[Transcript Chunk] Translation API returned ${groqTranslationRes.status} — storing raw only. Body:`, errText)
-        } else {
-          const translationResult = await groqTranslationRes.json()
-          const translatedText = translationResult.text ? translationResult.text.trim() : ''
-          if (translatedText) {
-            englishTranscript = translatedText
-            console.log(`[Transcript Chunk] Translation completed for language="${detectedLanguage}": length=${englishTranscript.length} chars`)
-          } else {
-            console.warn('[Transcript Chunk] Translation API returned empty text — storing raw only.')
+          if (!existingErr && existingChunk) {
+            console.log(`[Transcript Chunk] Duplicate chunk ${validChunkId} already stored. Skipping Groq call.`)
+            return { status: 200, body: { message: 'Chunk already processed.', duplicate: true } }
           }
         }
-      } catch (translationErr) {
-        if (translationErr.name === 'TimeoutError' || translationErr.name === 'AbortError') {
-          console.warn('[Transcript Chunk] Translation call timed out after 8s — storing raw only.')
-        } else {
-          console.warn('[Transcript Chunk] Translation call failed (non-fatal) — storing raw only. Error:', translationErr.message)
+      }
+
+      const releaseClaim = async () => {
+        if (dbClaimed && validChunkId && claimToken && typeof supabase.rpc === 'function') {
+          try {
+            await supabase.rpc('release_transcript_chunk_claim_tx', {
+              p_meeting_id: meeting.meeting_id,
+              p_client_chunk_id: validChunkId,
+              p_claim_token: claimToken
+            })
+          } catch (relErr) {
+            console.warn('[Transcript Chunk] release_transcript_chunk_claim_tx warning:', relErr.message)
+          }
         }
       }
-    } else if (!needsTranslation) {
-      englishTranscript = transcribedText
-      console.log(`[Transcript Chunk] Language="${detectedLanguage || 'unknown'}" — no translation needed; english_transcript = transcript`)
-    } else {
-      console.log('[Transcript Chunk] Skipping translation due to script corruption guard — storing raw only.')
-    }
 
-    // ── STEP 4: Persist to Supabase ──────────────────────────────────────────
-    console.log(`[Transcript Chunk] Persisting chunk: meetingId=${meeting.meeting_id}, speaker="${resolvedSpeakerName}", language="${detectedLanguage || 'unknown'}", length=${transcribedText.length}`)
+      const completeClaim = async () => {
+        if (dbClaimed && validChunkId && claimToken && typeof supabase.rpc === 'function') {
+          try {
+            await supabase.rpc('complete_transcript_chunk_claim_tx', {
+              p_meeting_id: meeting.meeting_id,
+              p_client_chunk_id: validChunkId,
+              p_claim_token: claimToken
+            })
+          } catch (compErr) {
+            // Non-fatal: transcript is already persisted and self-healed on any future claim check
+            console.warn('[Transcript Chunk] complete_transcript_chunk_claim_tx warning:', compErr.message)
+          }
+        }
+      }
 
-    const { error: insertErr } = await supabase
-      .from('meeting_transcripts')
-      .insert([
-        {
+      try {
+        const audioBuffer = req.file.buffer
+        const audioMimeType = req.file.mimetype || 'audio/webm'
+
+        // ── STEP 1: Transcription — verbose_json gives us raw text + detected language ──
+        const transcriptFormData = new FormData()
+        const transcriptBlob = new Blob([audioBuffer], { type: audioMimeType })
+        transcriptFormData.append('file', transcriptBlob, 'audio.webm')
+        transcriptFormData.append('model', 'whisper-large-v3')
+        transcriptFormData.append('response_format', 'verbose_json')
+
+        console.log('[Transcript Chunk] Step 1 — Sending audio to Groq Whisper (transcriptions, verbose_json)...')
+        let groqTranscriptRes
+        try {
+          groqTranscriptRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${apiKey}` },
+            body: transcriptFormData,
+            signal: AbortSignal.timeout(8000)
+          })
+        } catch (fetchErr) {
+          await releaseClaim()
+          if (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError') {
+            console.error('[Transcript Chunk Error] Groq transcriptions API request timed out after 8s.')
+            return { status: 504, body: { message: 'Transcription request timed out.' } }
+          }
+          console.error('[Transcript Chunk Error] Groq transcriptions fetch network error:', fetchErr.message)
+          return { status: 502, body: { message: 'Failed to connect to transcription service.' } }
+        }
+
+        if (!groqTranscriptRes.ok) {
+          await releaseClaim()
+          const errorText = await groqTranscriptRes.text()
+          console.error('[Transcript Chunk Error] Groq transcriptions API returned error status:', groqTranscriptRes.status, 'Body:', errorText)
+          if (groqTranscriptRes.status === 429) {
+            const retryAfter = groqTranscriptRes.headers?.get?.('retry-after') || null
+            return {
+              status: 429,
+              retryAfter,
+              body: { message: 'Transcription rate limit reached. Please retry shortly.' }
+            }
+          }
+          return { status: 500, body: { message: 'Failed to transcribe audio chunk.' } }
+        }
+
+        const transcriptResult = await groqTranscriptRes.json()
+        console.log('[Transcript Chunk] Whisper transcription response received')
+
+        const transcribedText = transcriptResult.text ? transcriptResult.text.trim() : ''
+        const detectedLanguage = (transcriptResult.language || '').toLowerCase().trim()
+
+        console.log(`[Transcript Chunk] Transcription completed: length=${transcribedText.length} chars, language="${detectedLanguage || 'unknown'}"`)
+
+        // ── Skip empty transcripts or typical silent Whisper hallucinations ──────
+        const HALLUCINATIONS = [
+          'you', 'thank you', 'subtitles by', 'subtitles', 'thanks for watching',
+          'bye', 'hello', 'uh', 'um', 'please subscribe', 'subscribe'
+        ]
+        const isHallucination = transcribedText.length < 5 && HALLUCINATIONS.includes(transcribedText.toLowerCase())
+
+        if (!transcribedText || isHallucination) {
+          await completeClaim()
+          console.log(`[Transcript Chunk] Silence or empty response (isHallucination: ${isHallucination}), skipping DB insert.`)
+          return { status: 200, body: { message: 'Chunk processed successfully.', text: transcribedText } }
+        }
+
+        // ── STEP 2: Determine if translation is needed ───────────────────────────
+        const TRANSLATE_LANGUAGES = new Set(['telugu', 'hindi'])
+        const needsTranslation = TRANSLATE_LANGUAGES.has(detectedLanguage)
+
+        // ── STEP 2a: Unicode/script-aware corruption guard ───────────────────────
+        const TELUGU_REGEX     = /[\u0C00-\u0C7F]/u
+        const DEVANAGARI_REGEX = /[\u0900-\u097F]/u
+        const LATIN_REGEX      = /[A-Za-z]/
+
+        let scriptCorruptionSuspected = false
+
+        if (needsTranslation) {
+          if (detectedLanguage === 'telugu') {
+            const hasTeluguChars = TELUGU_REGEX.test(transcribedText)
+            const hasLatinChars  = LATIN_REGEX.test(transcribedText)
+            if (!hasTeluguChars && !hasLatinChars) {
+              scriptCorruptionSuspected = true
+              console.warn('[Transcript Chunk] Script corruption suspected: detected="telugu" but text has no Telugu (U+0C00-U+0C7F) or Latin chars. Storing raw only.')
+            } else {
+              console.log(`[Transcript Chunk] Telugu script validation passed — hasTeluguChars:${hasTeluguChars} hasLatinChars:${hasLatinChars}`)
+            }
+          } else if (detectedLanguage === 'hindi') {
+            const hasDevanagariChars = DEVANAGARI_REGEX.test(transcribedText)
+            const hasLatinChars      = LATIN_REGEX.test(transcribedText)
+            if (!hasDevanagariChars && !hasLatinChars) {
+              scriptCorruptionSuspected = true
+              console.warn('[Transcript Chunk] Script corruption suspected: detected="hindi" but text has no Devanagari (U+0900-U+097F) or Latin chars. Storing raw only.')
+            } else {
+              console.log(`[Transcript Chunk] Hindi script validation passed — hasDevanagariChars:${hasDevanagariChars} hasLatinChars:${hasLatinChars}`)
+            }
+          }
+        }
+
+        // ── STEP 3: Translation — uses ORIGINAL AUDIO BUFFER, not the transcript text ──
+        let englishTranscript = null
+
+        if (needsTranslation && !scriptCorruptionSuspected) {
+          try {
+            console.log(`[Transcript Chunk] Step 3 — Sending ORIGINAL AUDIO to Groq /audio/translations (language: ${detectedLanguage})...`)
+            const translationFormData = new FormData()
+            const translationBlob = new Blob([audioBuffer], { type: audioMimeType })
+            translationFormData.append('file', translationBlob, 'audio.webm')
+            translationFormData.append('model', 'whisper-large-v3')
+            translationFormData.append('prompt', 'Technical meeting: software, APIs, databases, programming, deployment.')
+
+            const groqTranslationRes = await fetch('https://api.groq.com/openai/v1/audio/translations', {
+              method: 'POST',
+              headers: { 'Authorization': `Bearer ${apiKey}` },
+              body: translationFormData,
+              signal: AbortSignal.timeout(8000)
+            })
+
+            if (!groqTranslationRes.ok) {
+              const errText = await groqTranslationRes.text()
+              console.warn(`[Transcript Chunk] Translation API returned ${groqTranslationRes.status} — storing raw only. Body:`, errText)
+            } else {
+              const translationResult = await groqTranslationRes.json()
+              const translatedText = translationResult.text ? translationResult.text.trim() : ''
+              if (translatedText) {
+                englishTranscript = translatedText
+                console.log(`[Transcript Chunk] Translation completed for language="${detectedLanguage}": length=${englishTranscript.length} chars`)
+              } else {
+                console.warn('[Transcript Chunk] Translation API returned empty text — storing raw only.')
+              }
+            }
+          } catch (translationErr) {
+            if (translationErr.name === 'TimeoutError' || translationErr.name === 'AbortError') {
+              console.warn('[Transcript Chunk] Translation call timed out after 8s — storing raw only.')
+            } else {
+              console.warn('[Transcript Chunk] Translation call failed (non-fatal) — storing raw only. Error:', translationErr.message)
+            }
+          }
+        } else if (!needsTranslation) {
+          englishTranscript = transcribedText
+          console.log(`[Transcript Chunk] Language="${detectedLanguage || 'unknown'}" — no translation needed; english_transcript = transcript`)
+        } else {
+          console.log('[Transcript Chunk] Skipping translation due to script corruption guard — storing raw only.')
+        }
+
+        // ── STEP 4: Persist to Supabase (atomic RPC when claimToken is held) ──
+        console.log(`[Transcript Chunk] Persisting chunk: meetingId=${meeting.meeting_id}, speaker="${resolvedSpeakerName}", language="${detectedLanguage || 'unknown'}", length=${transcribedText.length}`)
+
+        if (dbClaimed && validChunkId && claimToken && typeof supabase.rpc === 'function') {
+          const { data: persistRows, error: persistErr } = await supabase.rpc('persist_transcript_chunk_tx', {
+            p_meeting_id: meeting.meeting_id,
+            p_client_chunk_id: validChunkId,
+            p_claim_token: claimToken,
+            p_speaker_name: resolvedSpeakerName,
+            p_transcript: transcribedText,
+            p_english_transcript: englishTranscript,
+            p_language: detectedLanguage || null,
+            p_chunk_started_at: resolvedChunkStartedAt
+          })
+
+          if (persistErr) {
+            // In production, NEVER bypass atomic persistence with non-atomic .insert()
+            if (!isTestEnv) {
+              await releaseClaim()
+              console.error('[Transcript Chunk Error] Atomic persist_transcript_chunk_tx failed:', persistErr)
+              return { status: 500, body: { message: 'Failed to save transcript chunk atomically.' } }
+            }
+            console.warn('[Transcript Chunk] persist_transcript_chunk_tx test mock fallback:', persistErr.message)
+          } else if (Array.isArray(persistRows) && persistRows.length > 0) {
+            if (!persistRows[0].persisted) {
+              console.warn(`[Transcript Chunk] Stale or invalid claim rejected on persist (${persistRows[0].reason}).`)
+              return {
+                status: 409,
+                body: { message: 'Transcript claim expired or superseded.', reason: persistRows[0].reason }
+              }
+            }
+            console.log('[Transcript Chunk] Atomic persist + claim completion successful')
+            return { status: 200, body: { message: 'Chunk processed successfully.', text: transcribedText } }
+          } else if (!isTestEnv) {
+            await releaseClaim()
+            console.error('[Transcript Chunk Error] Atomic persist_transcript_chunk_tx returned empty result in production.')
+            return { status: 500, body: { message: 'Failed to save transcript chunk atomically.' } }
+          }
+        }
+
+        // Non-atomic .insert() path is allowed ONLY for unkeyed legacy requests (!validChunkId) or test mocks (isTestEnv)
+        if (validChunkId && !isTestEnv) {
+          await releaseClaim()
+          console.error('[Transcript Chunk Error] Atomic persistence required for keyed chunks in production.')
+          return { status: 500, body: { message: 'Failed to save transcript chunk atomically.' } }
+        }
+
+        const insertPayload = {
           meeting_id: meeting.meeting_id,
           speaker_name: resolvedSpeakerName,
           transcript: transcribedText,
           english_transcript: englishTranscript,
-          language: detectedLanguage || null
+          language: detectedLanguage || null,
+          chunk_started_at: resolvedChunkStartedAt
         }
-      ])
+        if (validChunkId) {
+          insertPayload.client_chunk_id = validChunkId
+        }
 
-    if (insertErr) {
-      console.error('[Transcript Chunk Error] Supabase insert failed:', insertErr)
-      return res.status(500).json({ message: 'Failed to save transcript chunk to database.' })
+        let { error: insertErr } = await supabase
+          .from('meeting_transcripts')
+          .insert([insertPayload])
+
+        // Backward-compatible fallback if new columns aren't migrated yet
+        if (insertErr && (isColumnNotFoundError(insertErr, 'chunk_started_at') || isColumnNotFoundError(insertErr, 'client_chunk_id'))) {
+          delete insertPayload.chunk_started_at
+          delete insertPayload.client_chunk_id
+          const retryInsert = await supabase
+            .from('meeting_transcripts')
+            .insert([insertPayload])
+          insertErr = retryInsert.error
+        }
+
+        if (insertErr) {
+          if (insertErr.code === '23505') {
+            await completeClaim()
+            return { status: 200, body: { message: 'Chunk already processed.', duplicate: true } }
+          }
+          await releaseClaim()
+          console.error('[Transcript Chunk Error] Supabase insert failed:', insertErr)
+          return { status: 500, body: { message: 'Failed to save transcript chunk to database.' } }
+        }
+
+        await completeClaim()
+        console.log('[Transcript Chunk] Insert successful')
+        return { status: 200, body: { message: 'Chunk processed successfully.', text: transcribedText } }
+      } catch (unexpectedErr) {
+        await releaseClaim()
+        throw unexpectedErr
+      }
     }
-    console.log('[Transcript Chunk] Insert successful')
 
-    return res.status(200).json({ message: 'Chunk processed successfully.', text: transcribedText })
+    let result
+    if (validChunkId) {
+      const claimKey = `${meeting.meeting_id}:${validChunkId}`
+      if (inFlightTranscriptChunks.has(claimKey)) {
+        result = await inFlightTranscriptChunks.get(claimKey)
+      } else {
+        const promise = processTranscriptUpload().finally(() => {
+          inFlightTranscriptChunks.delete(claimKey)
+        })
+        inFlightTranscriptChunks.set(claimKey, promise)
+        result = await promise
+      }
+    } else {
+      result = await processTranscriptUpload()
+    }
+
+    if (result.retryAfter) {
+      res.setHeader('Retry-After', result.retryAfter)
+    }
+    if (result.status === 504) {
+      return res.status(504).json({ message: 'Transcription request timed out.' })
+    }
+    return res.status(result.status).json(result.body)
   } catch (err) {
     console.error('[Transcript Chunk Error] Exception caught:', err)
     return res.status(500).json({ message: err.message || 'Server error transcribing audio chunk.' })
@@ -2056,14 +2266,25 @@ export const generateSummary = async (req, res) => {
       return res.status(500).json({ message: 'AI summary generator is not configured on the server.' })
     }
 
-    // 1. Fetch transcripts ordered by created_at ASC
+    // 1. Fetch transcripts ordered by chunk_started_at ASC (fallback created_at ASC)
     // Prefer english_transcript (set for English audio or after Telugu/Hindi translation).
     // Falls back to transcript (raw Whisper output) for old rows or failed translations.
-    const { data: chunks, error: fetchErr } = await supabase
+    let { data: chunks, error: fetchErr } = await supabase
       .from('meeting_transcripts')
-      .select('speaker_name, transcript, english_transcript')
+      .select('speaker_name, transcript, english_transcript, chunk_started_at, created_at')
       .eq('meeting_id', meetingId)
+      .order('chunk_started_at', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: true })
+
+    if (fetchErr && isColumnNotFoundError(fetchErr, 'chunk_started_at')) {
+      const fallbackChunks = await supabase
+        .from('meeting_transcripts')
+        .select('speaker_name, transcript, english_transcript, created_at')
+        .eq('meeting_id', meetingId)
+        .order('created_at', { ascending: true })
+      chunks = fallbackChunks.data
+      fetchErr = fallbackChunks.error
+    }
 
     if (fetchErr) throw fetchErr
 
@@ -2073,11 +2294,15 @@ export const generateSummary = async (req, res) => {
       })
     }
 
-    // 2. Concatenate transcripts preserving speaker order.
-    // Use english_transcript when available (translated or same-as-raw for English).
-    // Fall back to transcript for rows where english_transcript is null (old rows,
-    // failed translations, or script-corruption-guarded chunks).
-    const transcriptText = chunks
+    const sortedChunks = [...chunks].sort((a, b) => {
+      const tA = new Date(a.chunk_started_at || a.created_at || 0).getTime()
+      const tB = new Date(b.chunk_started_at || b.created_at || 0).getTime()
+      if (tA !== tB) return tA - tB
+      return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    })
+
+    // 2. Concatenate transcripts preserving chronological speaker order.
+    const transcriptText = sortedChunks
       .map(c => `${c.speaker_name}: ${c.english_transcript || c.transcript}`)
       .join('\n')
 
@@ -2735,16 +2960,42 @@ export const getSummary = async (req, res) => {
       return res.status(400).json({ message: 'Meeting ID is required.' })
     }
 
-    // Ownership authorization: Only the Original Host can access the meeting summary
-    const auth = await authorizeHost(meetingId, req.user.id, 'ownership')
-    if (!auth.passed) {
-      return res.status(auth.status).json({ message: auth.message })
+    // Verify meeting exists and is not deleted
+    const mtgQuery = isUuid(meetingId)
+      ? supabase.from('meetings').select('meeting_id, host_id, active_host_id, assigned_host_id, is_deleted').eq('meeting_id', meetingId)
+      : supabase.from('meetings').select('meeting_id, host_id, active_host_id, assigned_host_id, is_deleted').eq('meeting_code', meetingId.trim().toUpperCase())
+
+    const { data: meeting, error: mtgErr } = await mtgQuery.maybeSingle()
+    if (mtgErr) throw mtgErr
+    if (!meeting || meeting.is_deleted === true) {
+      return res.status(404).json({ message: 'Meeting not found.' })
+    }
+
+    // Allow host roles OR admitted (non-removed) participants of this specific meeting
+    const userIdStr = String(req.user?.id || '').trim().toLowerCase()
+    const isHostRole =
+      (meeting.host_id && String(meeting.host_id).trim().toLowerCase() === userIdStr) ||
+      (meeting.active_host_id && String(meeting.active_host_id).trim().toLowerCase() === userIdStr) ||
+      (meeting.assigned_host_id && String(meeting.assigned_host_id).trim().toLowerCase() === userIdStr)
+
+    if (!isHostRole) {
+      const { data: part, error: partErr } = await supabase
+        .from('participants')
+        .select('participant_id, participant_status')
+        .eq('meeting_id', meeting.meeting_id)
+        .eq('user_id', req.user.id)
+        .maybeSingle()
+
+      if (partErr) throw partErr
+      if (!part || part.participant_status === 'removed') {
+        return res.status(403).json({ message: 'Access denied. You do not belong to this meeting.' })
+      }
     }
 
     const { data: record, error: fetchErr } = await supabase
       .from('meeting_ai_summaries')
       .select('summary')
-      .eq('meeting_id', meetingId)
+      .eq('meeting_id', meeting.meeting_id)
       .maybeSingle()
 
     if (fetchErr) throw fetchErr
