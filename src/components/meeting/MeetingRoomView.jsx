@@ -9,7 +9,7 @@ import {
   MessageSquare,
   Users,
   Sparkles,
-  PhoneOff,
+  PhoneOff, Phone,
   Radio,
   Send,
   Bot,
@@ -22,8 +22,9 @@ import {
   RefreshCw,
   Search,
   Smile,
-  MoreHorizontal
+  MoreHorizontal, Shield, X, Trash2
 } from 'lucide-react'
+import './MeetingRoom.css'
 import Modal from '../Modal'
 import AIChatPanel from '../AIChatPanel'
 import ScreenShareView from '../ScreenShareView'
@@ -213,7 +214,28 @@ export default function MeetingRoomView({
   )
 
   // Drawer Panel Toggles
-  const [rightPanelOpen, setRightPanelOpen] = useState(true)
+  const [rightPanelOpen, setRightPanelOpen] = useState(() => window.innerWidth > 820)
+  const [speakerId, setSpeakerId] = useState(null)
+  const dockRef = useRef(null)
+  const stageRef = useRef(null)
+
+  // Follow SDK activity without opening a second microphone stream.
+  useEffect(() => {
+    const peers = room?.participants
+    if (!peers?.on) return
+    let timer
+    const speaking = ({ peerId }) => {
+      clearTimeout(timer)
+      setSpeakerId(peerId || null)
+      timer = setTimeout(() => setSpeakerId(null), 1600)
+    }
+    peers.on('activeSpeaker', speaking)
+    return () => {
+      clearTimeout(timer)
+      if (peers.off) peers.off('activeSpeaker', speaking)
+      else peers.removeListener?.('activeSpeaker', speaking)
+    }
+  }, [room?.participants])
   const [activeTab, setActiveTab] = useState('chat') // chat | participants | ai
 
   // Local Chat / AI States
@@ -486,6 +508,15 @@ export default function MeetingRoomView({
   const [activePopup, setActivePopup] = useState(null) // 'react' | 'more' | null
   const [showEndConfirmModal, setShowEndConfirmModal] = useState(false)
   const [expandedParticipantId, setExpandedParticipantId] = useState(null)
+
+  useEffect(() => {
+    if (!activePopup) return
+    const dismiss = e => {
+      if (!dockRef.current?.contains(e.target)) setActivePopup(null)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [activePopup])
 
   const [emojiSearchQuery, setEmojiSearchQuery] = useState('')
   const [emojiCategory, setEmojiCategory] = useState('all')
@@ -2246,8 +2277,34 @@ export default function MeetingRoomView({
         ? Math.max(0, Math.floor((new Date(meetingData.scheduled_end_time).getTime() - Date.now()) / 1000))
         : (meetingData?.duration_minutes ? meetingData.duration_minutes * 60 : null))
 
+  const solo = allParticipants.length === 1 && !tracks?.length && !expandedParticipant
+  const openPanel = tab => {
+    setActivePopup(null)
+    setActiveTab(tab)
+    setRightPanelOpen(true)
+  }
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !solo || activePopup || recordingPopoverAnchor) return
+    let timer
+    const wake = () => {
+      stage.classList.remove('idle')
+      clearTimeout(timer)
+      timer = setTimeout(() => stage.classList.add('idle'), 4800)
+    }
+    const events = ['pointermove', 'pointerdown', 'keydown', 'focusin']
+    events.forEach(event => window.addEventListener(event, wake))
+    wake()
+    return () => {
+      events.forEach(event => window.removeEventListener(event, wake))
+      clearTimeout(timer)
+      stage.classList.remove('idle')
+    }
+  }, [solo, activePopup, recordingPopoverAnchor])
+
   return (
-    <div className="fixed inset-0 z-40 bg-[#04050b] flex flex-col items-stretch overflow-hidden text-left">
+    <div className="meet-room fixed inset-0 z-40 bg-[#04050b] flex flex-col items-stretch overflow-hidden text-left">
       {(isShuttingDown || meetingData?.meeting_status === 'Ended') && (
         <div className="absolute inset-0 z-50 bg-[#04050b]/90 backdrop-blur-md flex flex-col items-center justify-center gap-4 text-center">
           {meetingData?.meeting_status === 'Ended' ? (
@@ -2288,9 +2345,10 @@ export default function MeetingRoomView({
         </div>
       )}
       {/* Top Header Panel */}
-      <header className="h-14 border-b border-white/5 bg-[#080913] px-6 flex items-center justify-between shrink-0 select-none">
+      <header className="room-head h-14 border-b border-white/5 bg-[#080913] px-6 flex items-center justify-between shrink-0 select-none">
         <div className="flex items-center gap-3">
-          <span className="font-semibold text-sm text-white tracking-wide flex items-center gap-2">
+          <div className="room-logo"><img src="/favicon.svg" width="32" height="32" alt="" /><span>Meetly AI</span></div>
+          <span className="room-title font-semibold text-sm text-white tracking-wide flex items-center gap-2">
             <span>{meetingData?.meeting_title || 'Live Meeting Room'}</span>
             {isHost && (
               <button
@@ -2303,7 +2361,7 @@ export default function MeetingRoomView({
             )}
           </span>
           <div className="w-1.5 h-1.5 rounded-full bg-white/10" />
-          <span className="text-xs font-semibold text-gray-500 flex items-center gap-2">
+          <span className="room-code text-xs font-semibold text-gray-500 flex items-center gap-2">
             <span>Code:</span>
             <span className="text-gray-300 font-mono select-all bg-white/3 px-1.5 py-0.5 rounded border border-white/5">{meetingData?.meeting_code}</span>
             <button onClick={handleCopyCode} className="text-gray-500 hover:text-white transition-colors cursor-pointer" title="Copy Code">
@@ -2374,21 +2432,54 @@ export default function MeetingRoomView({
           )}
           <span className="flex items-center gap-1.5 text-emerald-400">
             <Radio size={14} className="animate-pulse" />
-            <span>LIVE</span>
+            <span>Live</span>
           </span>
           <span className="text-gray-400 font-mono" title="Time remaining until scheduled meeting end">{formatCountdown(displayRemainingSeconds)}</span>
-          <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-400 text-[10px] font-mono">
-            {allParticipants.length} In Call
-          </span>
+          <button className="room-count" onClick={() => openPanel('participants')} title="Participants">
+            <Users size={16}/>{allParticipants.length}<span>{allParticipants.length === 1 ? 'participant' : 'participants'}</span>
+          </button>
+          <button className="panel-trigger" aria-expanded={rightPanelOpen} title="Toggle meeting panel"
+            onClick={() => setRightPanelOpen(open => !open)}>
+            <MessageSquare size={18}/>{isHost && waitingRequests.length > 0 && <sup>{waitingRequests.length}</sup>}
+          </button>
         </div>
       </header>
 
       {/* Main Grid + Drawer Area */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Video Grid Section */}
-        <div className="flex-1 p-4 md:p-6 overflow-hidden flex items-center justify-center bg-[#05060b]">
+      <div className="room-body">
+        <div ref={stageRef} className={solo ? 'room-stage solo' : 'room-stage'}>
+          <div className="attendance-status">
+          {meetingData?.enable_ai_attendance && attendanceConsent === 'Granted' && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 select-none">
+              {attendanceCamError ? (
+                <>
+                  <span className="relative flex h-2 w-2">
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
+                  </span>
+                  <span className="text-[10px] font-bold text-red-400">
+                    AI Attendance: Camera Unavailable
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-purple-500"></span>
+                  </span>
+                  <span className="text-[10px] font-bold text-gray-300">
+                    {camActive ? (
+                      <span>AI Attendance: Active</span>
+                    ) : (
+                      <span>Meeting Camera: Off | AI Attendance Camera: Active Locally</span>
+                    )}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+          </div>
           {expandedParticipant ? (
-            <div className="w-full h-full max-w-6xl max-h-[640px] flex items-center justify-center">
+            <div className="w-full h-full  flex items-center justify-center">
               <ExpandedParticipantStage
                 participant={expandedParticipant}
                 allParticipants={allParticipants}
@@ -2406,12 +2497,12 @@ export default function MeetingRoomView({
               />
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full max-w-5xl h-full max-h-[560px] overflow-y-auto">
+            <div className="call-grid" data-count={Math.min(allParticipants.length, 7)} data-share={Boolean(tracks?.length)}>
               {/* Screen share presentations first */}
               {(tracks || []).map((t) => (
                 <div
                   key={t.publication?.trackSid || t.sid || Math.random()}
-                  className="bg-slate-900/60 rounded-2xl border border-white/5 relative overflow-hidden flex flex-col justify-end items-center group shadow-xl col-span-2 min-h-[260px] md:min-h-[360px]"
+                  className="presentation bg-slate-900/60 rounded-2xl border border-white/5 relative overflow-hidden flex flex-col justify-end items-center group shadow-xl col-span-2 min-h-[260px] md:min-h-[360px]"
                 >
                   <ScreenShareView
                     trackRef={t}
@@ -2426,6 +2517,8 @@ export default function MeetingRoomView({
                 <ParticipantVideoTile
                   key={p.sid || p.identity || Math.random()}
                   participant={p}
+                  speaking={Boolean(speakerId && speakerId === p.id)}
+                  micEnabled={p === localParticipant ? micActive : p.audioEnabled}
                   localParticipant={localParticipant}
                   user={user}
                   localCamActive={camActive}
@@ -2440,13 +2533,327 @@ export default function MeetingRoomView({
               ))}
             </div>
           )}
+
+          <footer className="call-dock" ref={dockRef} aria-label="Meeting controls">
+          {/* Microphone */}
+          <button
+            aria-pressed={micActive} onClick={handleToggleMic}
+            title={!isHost && meetingData?.mute_all_enabled ? "Microphones locked by host" : (micActive ? "Mute Microphone" : "Unmute Microphone")}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
+              !isHost && meetingData?.mute_all_enabled
+                ? 'bg-red-950/50 hover:bg-red-900/50 border-red-500/30 text-red-400'
+                : micActive
+                ? 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
+                : 'bg-red-600 hover:bg-red-500 border-transparent text-white'
+            }`}
+          >
+            {!isHost && meetingData?.mute_all_enabled ? (
+              <span className="flex items-center text-xs font-bold gap-0.5 select-none">
+                🔒 <MicOff size={14} />
+              </span>
+            ) : micActive ? (
+              <Mic size={18} />
+            ) : (
+              <MicOff size={18} />
+            )}
+          </button>
+
+          {/* Camera */}
+          <button
+            aria-pressed={camActive} onClick={handleToggleCam}
+            title={camActive ? "Turn off camera" : "Turn on camera"}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
+              camActive ? 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white' : 'bg-red-600 hover:bg-red-500 border-transparent text-white'
+            }`}
+          >
+            {camActive ? <Cam size={18} /> : <VideoOff size={18} />}
+          </button>
+
+          {/* Screen Share */}
+          <button
+            onClick={handleToggleShare}
+            aria-pressed={sharingActive} title={sharingActive ? 'Stop sharing' : 'Share Screen'}
+            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
+              sharingActive ? 'bg-brand-blue hover:bg-brand-blue-hover border-transparent text-white shadow-lg shadow-brand-blue/20' : 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
+            }`}
+          >
+            <Monitor size={18} />
+          </button>
+
+          {/* Single React Button & Unified Reaction Panel */}
+          <div className="reaction-anchor">
+            <button
+              onClick={() => setActivePopup(activePopup === 'react' || activePopup === 'emoji' ? null : 'react')}
+              aria-expanded={activePopup === 'react' || activePopup === 'emoji'} aria-label="Open reactions"
+              title="Reactions"
+              className={`px-3 py-2.5 rounded-xl border transition-all duration-200 cursor-pointer flex items-center gap-1.5 text-xs font-semibold ${
+                activePopup === 'react' || activePopup === 'emoji' || raisedHand || beRightBack
+                  ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-600/30'
+                  : 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
+              }`}
+            >
+              <Smile size={16} />
+
+            </button>
+
+            {/* Unified React Panel */}
+            {activePopup === 'react' && (
+              <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 z-50 w-72 bg-[#0c0e1b] border border-white/10 rounded-2xl p-4 shadow-2xl backdrop-blur-xl flex flex-col gap-3.5 select-none text-left">
+                {/* 1. SEND WITH EFFECT */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">SEND WITH EFFECT</span>
+                  <div className="flex items-center justify-between bg-white/5 p-2 rounded-xl border border-white/5">
+                    {['🎈', '🚀', '👍', '😂', '🎉', '❤️'].map((emoji) => (
+                      <button
+                        key={emoji}
+                        onClick={() => {
+                          handleSendReaction(emoji)
+                          setActivePopup(null)
+                        }}
+                        title={`Send ${emoji} effect`}
+                        aria-label={`Send ${emoji} effect`}
+                        className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 2. REACTIONS */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">REACTIONS</span>
+                  <div className="grid grid-cols-6 gap-1 bg-white/5 p-2 rounded-xl border border-white/5">
+                    {['👋', '👍', '❤️', '😂', '😮', '🎉'].map((emoji) => (
+                      <button
+                        key={emoji}
+                        onClick={() => {
+                          handleSendReaction(emoji)
+                          setActivePopup(null)
+                        }}
+                        title={`Send ${emoji}`}
+                        aria-label={`Send ${emoji} reaction`}
+                        className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. RAISE HAND */}
+                <button
+                  onClick={() => {
+                    handleToggleRaiseHand()
+                    setActivePopup(null)
+                  }}
+                  aria-label="Raise or lower hand"
+                  title={raisedHand ? "Lower Hand" : "Raise Hand"}
+                  className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all cursor-pointer ${
+                    raisedHand
+                      ? 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-slate-950 shadow-lg shadow-amber-500/20'
+                      : 'bg-purple-600 hover:bg-purple-500 border-purple-400/30 text-white'
+                  }`}
+                >
+                  <span className="text-base">{raisedHand ? '👇' : '✋'}</span>
+                  <span>{raisedHand ? 'Lower Hand' : 'Raise Hand'}</span>
+                </button>
+
+                {/* 4. BE RIGHT BACK */}
+                <button
+                  onClick={() => {
+                    handleToggleBeRightBack()
+                    setActivePopup(null)
+                  }}
+                  aria-label="Toggle Be Right Back status"
+                  title={beRightBack ? "I'm Back" : "Be Right Back"}
+                  className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all cursor-pointer ${
+                    beRightBack
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                  }`}
+                >
+                  <span className="text-base">⌛</span>
+                  <span>{beRightBack ? "I'm Back" : 'Be Right Back'}</span>
+                </button>
+
+                {/* 5. MORE EMOJI */}
+                <button
+                  onClick={() => setActivePopup('emoji')}
+                  aria-label="Open full emoji picker"
+                  title="More Emoji"
+                  className="w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white transition-all cursor-pointer"
+                >
+                  <span className="text-base">😀</span>
+                  <span>More Emoji</span>
+                </button>
+              </div>
+            )}
+
+            {/* Full Emoji Picker Panel */}
+            {activePopup === 'emoji' && (
+              <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 z-50 w-80 bg-[#0c0e1b] border border-white/10 rounded-2xl p-4 shadow-2xl backdrop-blur-xl flex flex-col gap-3 select-none text-left max-h-[420px] overflow-hidden">
+                {/* Header & Back Button */}
+                <div className="flex items-center justify-between border-b border-white/5 pb-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setActivePopup('react')}
+                      className="text-gray-400 hover:text-white text-xs font-bold px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
+                      title="Back to React Panel"
+                    >
+                      ‹ Back
+                    </button>
+                    <span className="text-xs font-bold text-white">Emoji Picker</span>
+                  </div>
+                  <button
+                    onClick={() => setActivePopup(null)}
+                    className="text-gray-400 hover:text-white text-xs cursor-pointer p-1"
+                    title="Close"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Search Emoji */}
+                <div className="relative flex items-center">
+                  <Search size={14} className="absolute left-3 text-gray-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Search emoji..."
+                    value={emojiSearchQuery}
+                    onChange={(e) => setEmojiSearchQuery(e.target.value)}
+                    className="w-full pl-9 pr-7 py-1.5 bg-white/5 border border-white/10 rounded-xl text-xs text-white placeholder-gray-400 focus:outline-none focus:border-purple-500 transition-colors"
+                  />
+                  {emojiSearchQuery && (
+                    <button
+                      onClick={() => setEmojiSearchQuery('')}
+                      className="absolute right-2.5 text-gray-400 hover:text-white text-xs"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Navigation Tabs */}
+                {!emojiSearchQuery && (
+                  <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-white/5">
+                    {EMOJI_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        onClick={() => setEmojiCategory(cat.id)}
+                        title={cat.label}
+                        className={`px-2 py-1 rounded-lg text-xs transition-colors cursor-pointer shrink-0 ${
+                          emojiCategory === cat.id ? 'bg-purple-600 text-white font-bold' : 'text-gray-400 hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        {cat.icon}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Scrollable Emoji Grid */}
+                <div className="flex-1 overflow-y-auto max-h-52 flex flex-col gap-2 pr-1">
+                  {emojiSearchQuery ? (
+                    <div className="grid grid-cols-7 gap-1">
+                      {EMOJI_CATEGORIES.flatMap(c => c.emojis)
+                        .filter((e, idx, arr) => arr.indexOf(e) === idx && e.includes(emojiSearchQuery))
+                        .map((emoji) => (
+                          <button
+                            key={emoji}
+                            onClick={() => {
+                              handleSendReaction(emoji)
+                              setActivePopup(null)
+                            }}
+                            className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                    </div>
+                  ) : (
+                    EMOJI_CATEGORIES.filter(c => emojiCategory === 'all' || emojiCategory === c.id).map((cat) => (
+                      <div key={cat.id} className="flex flex-col gap-1">
+                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{cat.label}</span>
+                        <div className="grid grid-cols-7 gap-1">
+                          {cat.emojis.map((emoji) => (
+                            <button
+                              key={emoji}
+                              onClick={() => {
+                                handleSendReaction(emoji)
+                                setActivePopup(null)
+                              }}
+                              className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+            <button title="More options" aria-label="More options" aria-expanded={activePopup === 'more'}
+              onClick={() => setActivePopup(activePopup === 'more' ? null : 'more')}>
+              <MoreHorizontal size={21}/>
+            </button>
+            {activePopup === 'more' && (
+              <div className="call-options">
+                <button onClick={() => openPanel('chat')}><MessageSquare/>Chat</button>
+                <button onClick={() => openPanel('participants')}><Users/>Participants ({allParticipants.length})</button>
+                <button onClick={() => openPanel('ai')}><Sparkles/>AI Assistant</button>
+                {isHost && <button onClick={() => openPanel('security')}><Shield/>Security ({waitingRequests.length})</button>}
+                {canManageMeeting && (
+                  <button disabled={recordingState === 'starting' || recordingState === 'finalizing'}
+                    onClick={() => {
+                      setActivePopup(null)
+                      if (isRecordingOrPaused) setRecordingPopoverAnchor('bottom')
+                      else startRecording()
+                    }}>
+                    <Radio/>{isRecordingOrPaused ? 'Recording controls' : 'Start recording'}
+                  </button>
+                )}
+                {isHost && <>
+                  <button onClick={() => { setActivePopup(null); handleToggleLock() }}>
+                    {meetingData?.meeting_status === 'Locked' ? <><Unlock/>Unlock room</> : <><Lock/>Lock room</>}
+                  </button>
+                  <button className="remove-room" onClick={() => { setActivePopup(null); handleDeleteMeeting() }}>
+                    <Trash2/>Delete meeting
+                  </button>
+                </>}
+              </div>
+            )}
+            {canManageMeeting && (
+              <RecordingControlPopover
+                isOpen={recordingPopoverAnchor === 'bottom'}
+                onClose={() => setRecordingPopoverAnchor(null)}
+                isPaused={isPaused}
+                isRecording={isRecording}
+                recordingDuration={recordingDuration}
+                onPause={pauseRecording}
+                onResume={resumeRecording}
+                onStop={() => stopRecording('user_stop')}
+                position="bottom"
+              />
+            )}
+            <button className="hangup" data-testid="leave-room-button"
+              onClick={() => { setActivePopup(null); setShowEndConfirmModal(true) }}
+              title={isHost ? 'End meeting' : 'Leave meeting'}>
+              <Phone size={20}/>
+              <span className="sr-only">{isHost ? <span>End Meeting</span> : <span>Leave Meeting</span>}</span>
+            </button>
+          </footer>
         </div>
 
         {/* Right Side Drawer Panel */}
         {rightPanelOpen && (
-          <div className="w-80 h-full border-l border-white/5 bg-[#080913] flex flex-col justify-between shrink-0">
+          <div className="room-panel h-full border-l border-white/5 bg-[#080913] flex flex-col justify-between shrink-0">
             {/* Drawer Tabs Header */}
-            <div className="flex border-b border-white/5 select-none">
+            <div className="room-tabs flex border-b border-white/5 select-none">
               <button
                 onClick={() => setActiveTab('chat')}
                 className={`flex-1 py-3 text-xs font-semibold border-b-2 transition-all duration-200 cursor-pointer ${
@@ -2455,7 +2862,7 @@ export default function MeetingRoomView({
                     : 'border-transparent text-gray-500 hover:text-gray-300'
                 }`}
               >
-                Chat
+                <MessageSquare/>Chat
               </button>
               <button
                 onClick={() => setActiveTab('participants')}
@@ -2465,7 +2872,7 @@ export default function MeetingRoomView({
                     : 'border-transparent text-gray-500 hover:text-gray-300'
                 }`}
               >
-                Participants
+                <Users/>People
               </button>
               <button
                 onClick={() => setActiveTab('ai')}
@@ -2475,7 +2882,7 @@ export default function MeetingRoomView({
                     : 'border-transparent text-gray-500 hover:text-gray-300'
                 }`}
               >
-                AI Assistant
+                <Sparkles/>AI Assistant
               </button>
               {isHost && (
                 <button
@@ -2486,9 +2893,10 @@ export default function MeetingRoomView({
                       : 'border-transparent text-gray-500 hover:text-gray-300'
                   }`}
                 >
-                  Security {waitingRequests.length > 0 && `(${waitingRequests.length})`}
+                  <Shield/>Security {waitingRequests.length > 0 && `(${waitingRequests.length})`}
                 </button>
               )}
+              <button title="Close panel" aria-label="Close panel" onClick={() => setRightPanelOpen(false)}><X/></button>
             </div>
 
             {/* Drawer Contents */}
@@ -2961,439 +3369,10 @@ export default function MeetingRoomView({
         )}
       </div>
 
-      {/* Bottom Controls Toolbar */}
-      <footer className="h-16 border-t border-white/5 bg-[#080913] px-6 flex items-center justify-between shrink-0 select-none">
-        {/* Toggle Right Drawer panel & AI Attendance Indicator */}
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => setRightPanelOpen(!rightPanelOpen)}
-            className={`p-2.5 rounded-xl border border-white/5 text-gray-400 hover:text-white transition-all duration-200 cursor-pointer ${rightPanelOpen ? 'bg-white/5 text-white' : 'hover:bg-white/5'}`}
-            title="Toggle Right Panel"
-          >
-            <MessageSquare size={16} />
-          </button>
-
-          {meetingData?.enable_ai_attendance && attendanceConsent === 'Granted' && (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/80 border border-white/10 select-none">
-              {attendanceCamError ? (
-                <>
-                  <span className="relative flex h-2 w-2">
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
-                  </span>
-                  <span className="text-[10px] font-bold text-red-400">
-                    AI Attendance: Camera Unavailable
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-purple-500"></span>
-                  </span>
-                  <span className="text-[10px] font-bold text-gray-300">
-                    {camActive ? (
-                      <span>AI Attendance: Active</span>
-                    ) : (
-                      <span>Meeting Camera: Off | AI Attendance Camera: Active Locally</span>
-                    )}
-                  </span>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Core Media & Meeting Controls Toolbar */}
-        <div className="flex items-center gap-2 md:gap-3 relative">
-          {/* Microphone */}
-          <button
-            onClick={handleToggleMic}
-            title={!isHost && meetingData?.mute_all_enabled ? "Microphones locked by host" : (micActive ? "Mute Microphone" : "Unmute Microphone")}
-            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
-              !isHost && meetingData?.mute_all_enabled
-                ? 'bg-red-950/50 hover:bg-red-900/50 border-red-500/30 text-red-400'
-                : micActive
-                ? 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
-                : 'bg-red-600 hover:bg-red-500 border-transparent text-white'
-            }`}
-          >
-            {!isHost && meetingData?.mute_all_enabled ? (
-              <span className="flex items-center text-xs font-bold gap-0.5 select-none">
-                🔒 <MicOff size={14} />
-              </span>
-            ) : micActive ? (
-              <Mic size={18} />
-            ) : (
-              <MicOff size={18} />
-            )}
-          </button>
-
-          {/* Camera */}
-          <button
-            onClick={handleToggleCam}
-            title={camActive ? "Turn off camera" : "Turn on camera"}
-            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
-              camActive ? 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white' : 'bg-red-600 hover:bg-red-500 border-transparent text-white'
-            }`}
-          >
-            {camActive ? <Cam size={18} /> : <VideoOff size={18} />}
-          </button>
-
-          {/* Participants Button */}
-          <button
-            onClick={() => {
-              setActiveTab('participants')
-              setRightPanelOpen(true)
-            }}
-            title="Participants"
-            className="px-3 py-2.5 rounded-xl bg-[#0f1122]/60 hover:bg-[#141629] border border-white/10 text-white flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-all"
-          >
-            <Users size={16} />
-            <span className="hidden md:inline">Participants</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-purple-600/30 text-purple-300 text-[10px] font-bold">
-              {allParticipants.length}
-            </span>
-          </button>
-
-          {/* Chat Button */}
-          <button
-            onClick={() => {
-              setActiveTab('chat')
-              setRightPanelOpen(true)
-            }}
-            title="In-meeting Chat"
-            className="px-3 py-2.5 rounded-xl bg-[#0f1122]/60 hover:bg-[#141629] border border-white/10 text-white flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-all"
-          >
-            <MessageSquare size={16} />
-            <span className="hidden md:inline">Chat</span>
-          </button>
-
-          {/* Single React Button & Unified Reaction Panel */}
-          <div className="relative">
-            <button
-              onClick={() => setActivePopup(activePopup === 'react' || activePopup === 'emoji' ? null : 'react')}
-              aria-label="Open reactions"
-              title="Reactions"
-              className={`px-3 py-2.5 rounded-xl border transition-all duration-200 cursor-pointer flex items-center gap-1.5 text-xs font-semibold ${
-                activePopup === 'react' || activePopup === 'emoji' || raisedHand || beRightBack
-                  ? 'bg-purple-600 border-purple-500 text-white shadow-lg shadow-purple-600/30'
-                  : 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
-              }`}
-            >
-              <Smile size={16} />
-              <span className="hidden md:inline">React</span>
-            </button>
-
-            {/* Unified React Panel */}
-            {activePopup === 'react' && (
-              <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 z-50 w-72 bg-[#0c0e1b] border border-white/10 rounded-2xl p-4 shadow-2xl backdrop-blur-xl flex flex-col gap-3.5 select-none text-left">
-                {/* 1. SEND WITH EFFECT */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">SEND WITH EFFECT</span>
-                  <div className="flex items-center justify-between bg-white/5 p-2 rounded-xl border border-white/5">
-                    {['🎈', '🚀', '👍', '😂', '🎉', '❤️'].map((emoji) => (
-                      <button
-                        key={emoji}
-                        onClick={() => {
-                          handleSendReaction(emoji)
-                          setActivePopup(null)
-                        }}
-                        title={`Send ${emoji} effect`}
-                        aria-label={`Send ${emoji} effect`}
-                        className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 2. REACTIONS */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">REACTIONS</span>
-                  <div className="grid grid-cols-6 gap-1 bg-white/5 p-2 rounded-xl border border-white/5">
-                    {['👋', '👍', '❤️', '😂', '😮', '🎉'].map((emoji) => (
-                      <button
-                        key={emoji}
-                        onClick={() => {
-                          handleSendReaction(emoji)
-                          setActivePopup(null)
-                        }}
-                        title={`Send ${emoji}`}
-                        aria-label={`Send ${emoji} reaction`}
-                        className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 3. RAISE HAND */}
-                <button
-                  onClick={() => {
-                    handleToggleRaiseHand()
-                    setActivePopup(null)
-                  }}
-                  aria-label="Raise or lower hand"
-                  title={raisedHand ? "Lower Hand" : "Raise Hand"}
-                  className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                    raisedHand
-                      ? 'bg-amber-500 hover:bg-amber-400 border-amber-300 text-slate-950 shadow-lg shadow-amber-500/20'
-                      : 'bg-purple-600 hover:bg-purple-500 border-purple-400/30 text-white'
-                  }`}
-                >
-                  <span className="text-base">{raisedHand ? '👇' : '✋'}</span>
-                  <span>{raisedHand ? 'Lower Hand' : 'Raise Hand'}</span>
-                </button>
-
-                {/* 4. BE RIGHT BACK */}
-                <button
-                  onClick={() => {
-                    handleToggleBeRightBack()
-                    setActivePopup(null)
-                  }}
-                  aria-label="Toggle Be Right Back status"
-                  title={beRightBack ? "I'm Back" : "Be Right Back"}
-                  className={`w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                    beRightBack
-                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
-                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
-                  }`}
-                >
-                  <span className="text-base">⌛</span>
-                  <span>{beRightBack ? "I'm Back" : 'Be Right Back'}</span>
-                </button>
-
-                {/* 5. MORE EMOJI */}
-                <button
-                  onClick={() => setActivePopup('emoji')}
-                  aria-label="Open full emoji picker"
-                  title="More Emoji"
-                  className="w-full py-2.5 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white transition-all cursor-pointer"
-                >
-                  <span className="text-base">😀</span>
-                  <span>More Emoji</span>
-                </button>
-              </div>
-            )}
-
-            {/* Full Emoji Picker Panel */}
-            {activePopup === 'emoji' && (
-              <div className="absolute bottom-16 left-0 sm:left-1/2 sm:-translate-x-1/2 z-50 w-80 bg-[#0c0e1b] border border-white/10 rounded-2xl p-4 shadow-2xl backdrop-blur-xl flex flex-col gap-3 select-none text-left max-h-[420px] overflow-hidden">
-                {/* Header & Back Button */}
-                <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setActivePopup('react')}
-                      className="text-gray-400 hover:text-white text-xs font-bold px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
-                      title="Back to React Panel"
-                    >
-                      ‹ Back
-                    </button>
-                    <span className="text-xs font-bold text-white">Emoji Picker</span>
-                  </div>
-                  <button
-                    onClick={() => setActivePopup(null)}
-                    className="text-gray-400 hover:text-white text-xs cursor-pointer p-1"
-                    title="Close"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Search Emoji */}
-                <div className="relative flex items-center">
-                  <Search size={14} className="absolute left-3 text-gray-400 pointer-events-none" />
-                  <input
-                    type="text"
-                    placeholder="Search emoji..."
-                    value={emojiSearchQuery}
-                    onChange={(e) => setEmojiSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-7 py-1.5 bg-white/5 border border-white/10 rounded-xl text-xs text-white placeholder-gray-400 focus:outline-none focus:border-purple-500 transition-colors"
-                  />
-                  {emojiSearchQuery && (
-                    <button
-                      onClick={() => setEmojiSearchQuery('')}
-                      className="absolute right-2.5 text-gray-400 hover:text-white text-xs"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-
-                {/* Category Navigation Tabs */}
-                {!emojiSearchQuery && (
-                  <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-white/5">
-                    {EMOJI_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat.id}
-                        onClick={() => setEmojiCategory(cat.id)}
-                        title={cat.label}
-                        className={`px-2 py-1 rounded-lg text-xs transition-colors cursor-pointer shrink-0 ${
-                          emojiCategory === cat.id ? 'bg-purple-600 text-white font-bold' : 'text-gray-400 hover:text-white hover:bg-white/5'
-                        }`}
-                      >
-                        {cat.icon}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Scrollable Emoji Grid */}
-                <div className="flex-1 overflow-y-auto max-h-52 flex flex-col gap-2 pr-1">
-                  {emojiSearchQuery ? (
-                    <div className="grid grid-cols-7 gap-1">
-                      {EMOJI_CATEGORIES.flatMap(c => c.emojis)
-                        .filter((e, idx, arr) => arr.indexOf(e) === idx && e.includes(emojiSearchQuery))
-                        .map((emoji) => (
-                          <button
-                            key={emoji}
-                            onClick={() => {
-                              handleSendReaction(emoji)
-                              setActivePopup(null)
-                            }}
-                            className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                    </div>
-                  ) : (
-                    EMOJI_CATEGORIES.filter(c => emojiCategory === 'all' || emojiCategory === c.id).map((cat) => (
-                      <div key={cat.id} className="flex flex-col gap-1">
-                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{cat.label}</span>
-                        <div className="grid grid-cols-7 gap-1">
-                          {cat.emojis.map((emoji) => (
-                            <button
-                              key={emoji}
-                              onClick={() => {
-                                handleSendReaction(emoji)
-                                setActivePopup(null)
-                              }}
-                              className="text-lg hover:scale-125 transition-transform cursor-pointer p-1 rounded hover:bg-white/10 text-center"
-                            >
-                              {emoji}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Screen Share */}
-          <button
-            onClick={handleToggleShare}
-            title="Share Screen"
-            className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
-              sharingActive ? 'bg-brand-blue hover:bg-brand-blue-hover border-transparent text-white shadow-lg shadow-brand-blue/20' : 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white'
-            }`}
-          >
-            <Monitor size={18} />
-          </button>
-
-          {/* Screen Recording (Host / Active Host only) */}
-          {canManageMeeting && (
-            <div className="relative">
-              <button
-                onClick={
-                  isRecordingOrPaused
-                    ? () => setRecordingPopoverAnchor((prev) => (prev === 'bottom' ? null : 'bottom'))
-                    : startRecording
-                }
-                disabled={recordingState === 'starting' || recordingState === 'finalizing'}
-                title={
-                  isRecordingOrPaused
-                    ? 'Recording controls (Pause, Resume, Stop)'
-                    : recordingState === 'starting'
-                    ? 'Starting recording...'
-                    : recordingState === 'finalizing'
-                    ? 'Finalizing recording...'
-                    : 'Start Screen Recording (Meeting Audio Included)'
-                }
-                className={`w-11 h-11 rounded-xl flex items-center justify-center border transition-all duration-200 cursor-pointer ${
-                  isPaused
-                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-400 shadow-lg shadow-amber-500/20'
-                    : isRecording
-                    ? 'bg-red-500/20 border-red-500/40 text-red-400 shadow-lg shadow-red-500/20 animate-pulse'
-                    : recordingState === 'starting' || recordingState === 'finalizing'
-                    ? 'bg-[#0f1122]/60 border-yellow-500/30 text-yellow-400 opacity-70 animate-pulse'
-                    : 'bg-[#0f1122]/60 hover:bg-[#141629] border-white/10 text-white hover:text-red-400'
-                }`}
-              >
-                <Radio
-                  size={18}
-                  className={
-                    isPaused ? 'text-amber-400' : isRecording ? 'text-red-400' : ''
-                  }
-                />
-              </button>
-
-              {/* Bottom bar recording popover */}
-              <RecordingControlPopover
-                isOpen={recordingPopoverAnchor === 'bottom'}
-                onClose={() => setRecordingPopoverAnchor(null)}
-                isPaused={isPaused}
-                isRecording={isRecording}
-                recordingDuration={recordingDuration}
-                onPause={pauseRecording}
-                onResume={resumeRecording}
-                onStop={() => stopRecording('user_stop')}
-                position="bottom"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* End / Leave Meeting Button (Opens Confirmation Modal) */}
-        {isHost ? (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleToggleLock}
-              className="px-3.5 py-2 border border-[#8b5cf6]/20 hover:border-[#8b5cf6]/40 bg-[#8b5cf6]/5 hover:bg-[#8b5cf6]/10 text-[#c084fc] hover:text-[#d8b4fe] rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5"
-            >
-              {meetingData?.meeting_status === 'Locked' ? <Unlock size={12} /> : <Lock size={12} />}
-              <span className="hidden sm:inline">{meetingData?.meeting_status === 'Locked' ? 'Unlock Room' : 'Lock Room'}</span>
-            </button>
-            <button
-              onClick={handleDeleteMeeting}
-              className="px-3.5 py-2 border border-red-500/20 hover:border-red-500/40 bg-red-600/5 hover:bg-red-600/10 text-red-400 hover:text-red-300 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer"
-            >
-              Delete
-            </button>
-            <Button
-              variant="danger"
-              data-testid="leave-room-button"
-              onClick={() => setShowEndConfirmModal(true)}
-              aria-label="End meeting"
-              className="px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-red-600/25 cursor-pointer"
-            >
-              <PhoneOff size={14} />
-              <span>End Meeting</span>
-            </Button>
-          </div>
-        ) : (
-          <Button
-            variant="danger"
-            data-testid="leave-room-button"
-            onClick={() => setShowEndConfirmModal(true)}
-            aria-label="Leave meeting"
-            className="px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-red-600/25 cursor-pointer"
-          >
-            <PhoneOff size={14} />
-            <span>Leave Meeting</span>
-          </Button>
-        )}
-      </footer>
-
       {/* END / LEAVE MEETING CONFIRMATION MODAL */}
       {showEndConfirmModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 select-none">
-          <div className="max-w-md w-full bg-[#0c0e1b] border border-white/10 rounded-2xl p-6 flex flex-col gap-5 shadow-2xl text-left">
+          <div className="end-dialog max-w-md w-full bg-[#0c0e1b] border border-white/10 rounded-2xl p-6 flex flex-col gap-5 shadow-2xl text-left">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-400 shrink-0">
                 <PhoneOff size={20} />

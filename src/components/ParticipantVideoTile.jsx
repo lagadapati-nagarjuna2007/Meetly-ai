@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useId } from 'react'
 import UniversalVideoTrack from './VideoTrack'
 import {
-  ZoomIn,
+  Mic, MicOff, AudioLines, ZoomIn,
   ZoomOut,
   Maximize2,
   Minimize2,
@@ -19,6 +19,8 @@ export default function ParticipantVideoTile({
   camInitializing = false,
   camError = null,
   onRetryCam,
+  speaking = false,
+  micEnabled = participant?.audioEnabled,
   raisedHand = false,
   status = null,
   activeReaction = null,
@@ -256,9 +258,11 @@ export default function ParticipantVideoTile({
   return (
     <div
       ref={containerRef}
+      data-speaking={Boolean(speaking && micEnabled)}
+      data-video={isCameraEnabled}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      className={`bg-slate-900/60 rounded-2xl border border-white/5 relative overflow-hidden flex flex-col justify-end items-center group shadow-xl min-h-[220px] select-none outline-none ${className}`}
+      className={`call-tile bg-slate-900/60 rounded-2xl border border-white/5 relative overflow-hidden flex flex-col justify-end items-center group shadow-xl min-h-[220px] select-none outline-none ${className}`}
     >
       {/* Video / Avatar Container with CSS transform */}
       <div
@@ -319,9 +323,9 @@ export default function ParticipantVideoTile({
               )}
             </div>
           ) : (
-            <div className="w-full h-full bg-slate-950 flex flex-col items-center justify-center">
-              <div className="w-16 h-16 rounded-full bg-[#7c3aed]/10 border border-[#7c3aed]/20 flex items-center justify-center text-[#8b5cf6] font-bold text-lg">
-                {displayName?.charAt(0).toUpperCase() || 'P'}
+            <div className="dusk">
+              <div className="initials">
+                {displayName.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || 'P'}
               </div>
             </div>
           )}
@@ -398,7 +402,7 @@ export default function ParticipantVideoTile({
       </div>
 
       {/* Signal Quality Status (Top Left) */}
-      <div className="absolute top-2.5 left-2.5 flex flex-col gap-1 z-15 text-[9px] font-bold uppercase tracking-wider pointer-events-none">
+      {participant?.connectionQuality && <div className="absolute top-2.5 left-2.5 flex flex-col gap-1 z-15 text-[9px] font-bold uppercase tracking-wider pointer-events-none">
         <span className="px-2 py-1 rounded bg-black/70 backdrop-blur-sm border border-white/10 flex items-center gap-1.5 text-gray-300 shadow-md">
           <span
             className={`w-1.5 h-1.5 rounded-full ${
@@ -413,7 +417,7 @@ export default function ParticipantVideoTile({
           />
           <span>Signal: {participant?.connectionQuality || 'good'}</span>
         </span>
-      </div>
+      </div>}
 
       {/* Raised Hand Badge */}
       {raisedHand && (
@@ -444,10 +448,10 @@ export default function ParticipantVideoTile({
       )}
 
       {/* Name Tag Bottom Bar */}
-      <div className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/5 text-[10px] font-bold text-white z-15 flex items-center gap-1.5 pointer-events-none shadow-md">
-        <span>
-          {displayName} {isCurrentUser && ' (You)'} {role === 'host' && ' (Host)'}
-        </span>
+      <div className="call-name absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/5 text-[10px] font-bold text-white z-15 flex items-center gap-1.5 pointer-events-none shadow-md">
+        {!micEnabled ? <MicOff size={15} color="#ff8177"/> : speaking ? <AudioLines size={18} color="#76f2bf"/> : <Mic size={15}/>}
+        <span className="truncate">{displayName}{isCurrentUser && ' (You)'}</span>
+        {role === 'host' && <span>· Host</span>}
         {raisedHand && <span className="text-amber-400">✋</span>}
         {status === 'be_right_back' && <span className="text-amber-400">⌛</span>}
       </div>

@@ -742,7 +742,7 @@ export default function MeetingChat({
   }
 
   return (
-    <div className="flex flex-col h-full bg-[#080913] text-white select-none">
+    <div className="call-chat flex flex-col h-full text-white select-none">
       {/* ── Top Header Bar ────────────────────────────────────────────────── */}
       <div className="flex items-center justify-between border-b border-white/5 pb-2.5 mb-2 relative">
         {/* Navigation Tabs */}
@@ -901,17 +901,13 @@ export default function MeetingChat({
           <div className="flex-1 overflow-y-auto space-y-3 pr-1 py-1">
             {displayedMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-4 text-gray-500 select-none">
-                <div className="w-10 h-10 rounded-full bg-white/3 border border-white/5 flex items-center justify-center text-gray-400 mb-2">
-                  <MessageSquare size={20} />
-                </div>
-                <p className="text-xs font-semibold text-gray-300">
-                  {activeTab === 'everyone' ? 'No messages yet' : `Chat with ${selectedRecipient?.name}`}
-                </p>
-                <p className="text-[11px] text-gray-500 mt-0.5 max-w-[200px]">
-                  {activeTab === 'everyone'
-                    ? 'Send a message to everyone in the meeting.'
-                    : 'Messages in this thread are private and visible only to both of you.'}
-                </p>
+                <svg viewBox="0 0 176 120" width="148" className="chat-plane" aria-hidden="true">
+                  <path d="M10 94C67 122 76 44 45 66S64 126 109 56" stroke="#8ddcc0" strokeWidth="2" strokeDasharray="5 8" strokeLinecap="round" fill="none"/>
+                  <path d="M71 35L161 9 123 84 108 53Z" fill="#9cf6d1"/>
+                  <path d="M108 53L161 9 113 64 98 76Z" fill="#399d7d"/>
+                  <path d="M71 35L161 9 108 53Z" fill="#cefce6"/>
+                </svg>
+                <p className="empty-title">{activeTab === 'everyone' ? 'No messages yet' : `Chat with ${selectedRecipient?.name}`}</p>
               </div>
             ) : (
               displayedMessages.map((msg) => {
@@ -1000,9 +996,9 @@ export default function MeetingChat({
           <Users size={11} className="text-gray-500 shrink-0" />
           <span className="truncate">
             {activeTab === 'everyone'
-              ? 'Who can see your messages? Everyone in the meeting'
+              ? 'Visible to everyone'
               : selectedRecipient
-              ? `Who can see your messages? Only you and ${selectedRecipient.name}`
+              ? `Only you and ${selectedRecipient.name}`
               : 'Select a participant to start a direct message'}
           </span>
         </div>
@@ -1105,10 +1101,10 @@ export default function MeetingChat({
 
       {/* ── Message Composer ──────────────────────────────────────────────── */}
       <form onSubmit={handleSendMessage} className="mt-2 flex flex-col gap-1.5">
-        <div className="relative bg-slate-900/60 border border-white/10 focus-within:border-purple-500 rounded-xl p-2 transition-all">
+        <div className="call-composer relative border border-white/10 rounded-xl p-2 transition-all">
           <textarea
             ref={textareaRef}
-            rows={2}
+            rows={1} aria-label="Chat message"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -1117,7 +1113,7 @@ export default function MeetingChat({
               !canSendCurrent.allowed
                 ? canSendCurrent.reason
                 : activeTab === 'everyone'
-                ? 'Message everyone (Enter to send, Shift+Enter for new line)...'
+                ? 'Message everyone'
                 : selectedRecipient
                 ? `Message ${selectedRecipient.name}...`
                 : 'Choose a recipient above...'
