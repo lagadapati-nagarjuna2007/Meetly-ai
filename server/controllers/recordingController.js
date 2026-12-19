@@ -12,7 +12,7 @@ export const startRecordingSession = async (req, res) => {
     const { meetingId } = req.params
     const { mimeType = 'video/webm' } = req.body
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -148,7 +148,7 @@ export const getMultipartUploadPartUrl = async (req, res) => {
     const { meetingId } = req.params
     const { recordingId, partNumber } = req.body
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -215,7 +215,7 @@ export const uploadPartDirect = async (req, res) => {
     const recordingId = req.query.recordingId || req.headers['x-recording-id']
     const partNum = Number(req.query.partNumber || req.headers['x-part-number'])
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -287,7 +287,7 @@ export const completeRecordingSession = async (req, res) => {
     const { meetingId } = req.params
     const { recordingId, durationSeconds = 0, parts = [] } = req.body
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -455,7 +455,7 @@ export const abortRecordingSession = async (req, res) => {
     const { meetingId } = req.params
     const { recordingId, reason = 'user_cancelled' } = req.body
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -611,7 +611,7 @@ export const getRecordingDownloadUrl = async (req, res) => {
   try {
     const { meetingId } = req.params
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -658,7 +658,7 @@ export const deleteRecordingSession = async (req, res) => {
   try {
     const { meetingId } = req.params
 
-    const auth = await authorizeRecordingHost(meetingId, req.user?.id)
+    const auth = req.recordingAuth || (await authorizeRecordingHost(meetingId, req.user?.id))
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }

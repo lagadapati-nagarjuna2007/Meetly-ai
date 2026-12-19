@@ -1266,4 +1266,113 @@ describe('Meetly AI — Socket.IO Security & Authorization Matrix', () => {
       assert.equal(syncRes.ended, true)
     })
   })
+
+  describe('9. Host Reconnection, Host Transfer & Identity Spoofing Prevention', () => {
+    it('prevents participant from spoofing another user identity in reaction, raise hand, and status events', async () => {
+      const tokenA = createToken(PARTICIPANT_A)
+      const tokenB = createToken(PARTICIPANT_B)
+
+      const clientA = await connectClient(tokenA)
+      const clientB = await connectClient(tokenB)
+
+      await new Promise((resolve) => clientA.emit('join_room', { roomName: ROOM_NAME }, resolve))
+      await new Promise((resolve) => clientB.emit('join_room', { roomName: ROOM_NAME }, resolve))
+
+      let receivedReaction = null
+      let receivedHand = null
+      let receivedStatus = null
+
+      clientB.on('participant_reaction', (p) => { receivedReaction = p })
+      clientB.on('participant_raise_hand', (p) => { receivedHand = p })
+      clientB.on('participant_status_change', (p) => { receivedStatus = p })
+
+      clientA.emit('send_reaction', { roomName: ROOM_NAME, reaction: '🔥', identity: HOST_ID })
+      clientA.emit('toggle_raise_hand', { roomName: ROOM_NAME, raised: true, identity: HOST_ID })
+      clientA.emit('toggle_status', { roomName: ROOM_NAME, status: 'brb', identity: HOST_ID })
+
+      await new Promise((r) => setTimeout(r, 60))
+
+      assert.ok(receivedReaction)
+      assert.equal(receivedReaction.identity, PARTICIPANT_A)
+      assert.ok(receivedHand)
+      assert.equal(receivedHand.identity, PARTICIPANT_A)
+      assert.ok(receivedStatus)
+      assert.equal(receivedStatus.identity, PARTICIPANT_A)
+    })
+
+    it('cancels grace period and restores active_host_id when original host reconnects', async () => {
+      const hostToken = createToken(HOST_ID)
+      const tokenA = createToken(PARTICIPANT_A)
+
+      const hostClient1 = await connectClient(hostToken)
+      const aliceClient = await connectClient(tokenA)
+
+      await new Promise((resolve) => hostClient1.emit('join_room', { roomName: ROOM_NAME }, resolve))
+      await new Promise((resolve) => aliceClient.emit('join_room', { roomName: ROOM_NAME }, resolve))
+
+      let hostChangedPayload = null
+      let reconnectedPayload = null
+      aliceClient.on('active_host_changed', (p) => { hostChangedPayload = p })
+      aliceClient.on('original_host_reconnected', (p) => { reconnectedPayload = p })
+
+      // Disconnect host to start 30s grace period
+      hostClient1.disconnect()
+      await new Promise((r) => setTimeout(r, 60))
+      assert.ok(socketState.hostGracePeriodTimers.has(ROOM_NAME), 'Grace period timer should be active after host disconnect')
+
+      // Host reconnects before grace period expires
+      const hostClient2 = await connectClient(hostToken)
+      await new Promise((resolve) => hostClient2.emit('join_room', { roomName: ROOM_NAME }, resolve))
+      await new Promise((r) => setTimeout(r, 60))
+
+      assert.equal(socketState.hostGracePeriodTimers.has(ROOM_NAME), false, 'Grace period timer should be cancelled on host reconnect')
+      assert.ok(hostChangedPayload)
+      assert.equal(hostChangedPayload.activeHostId, HOST_ID)
+      assert.ok(reconnectedPayload)
+      assert.equal(reconnectedPayload.activeHostId, HOST_ID)
+    })
+
+    it('transfers active_host_id to connected assigned host on grace expiry and aborts if original host is connected', async () => {
+      const cohostToken = createToken(COHOST_ID)
+      const tokenA = createToken(PARTICIPANT_A)
+
+      const cohostClient = await connectClient(cohostToken)
+      const aliceClient = await connectClient(tokenA)
+
+      await new Promise((resolve) => cohostClient.emit('join_room', { roomName: ROOM_NAME }, resolve))
+      await new Promise((resolve) => aliceClient.emit('join_room', { roomName: ROOM_NAME }, resolve))
+
+      let transferPayload = null
+      aliceClient.on('active_host_changed', (p) => { transferPayload = p })
+
+      // Simulate grace period having expired (timer cleared) before performHostTransfer runs
+      const staleTimer = socketState.hostGracePeriodTimers.get(ROOM_NAME)
+      if (staleTimer?.timer) clearTimeout(staleTimer.timer)
+      socketState.hostGracePeriodTimers.delete(ROOM_NAME)
+
+      // Original host is disconnected, so performHostTransfer should transfer to connected COHOST_ID
+      await socketState.performHostTransfer(ROOM_NAME, HOST_ID, HOST_ID, ioServer)
+      await new Promise((r) => setTimeout(r, 40))
+
+      assert.ok(transferPayload)
+      assert.equal(transferPayload.activeHostId, COHOST_ID)
+      assert.equal(meetingsTable.get(MEETING_ID).active_host_id, COHOST_ID)
+
+      // Now original host reconnects while COHOST_ID is already Active Host — should NOT hijack active_host_id
+      let reconnectedPayload = null
+      aliceClient.on('original_host_reconnected', (p) => { reconnectedPayload = p })
+
+      const hostClient = await connectClient(createToken(HOST_ID))
+      await new Promise((resolve) => hostClient.emit('join_room', { roomName: ROOM_NAME }, resolve))
+      await new Promise((r) => setTimeout(r, 60))
+
+      assert.ok(reconnectedPayload)
+      assert.equal(reconnectedPayload.activeHostId, COHOST_ID)
+      assert.equal(meetingsTable.get(MEETING_ID).active_host_id, COHOST_ID)
+
+      // If original host is connected, performHostTransfer must abort
+      await socketState.performHostTransfer(ROOM_NAME, HOST_ID, COHOST_ID, ioServer)
+      assert.equal(meetingsTable.get(MEETING_ID).active_host_id, COHOST_ID)
+    })
+  })
 })

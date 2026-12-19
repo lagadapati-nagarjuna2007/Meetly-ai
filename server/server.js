@@ -501,6 +501,10 @@ export const setupSocketServer = (ioInstance, dbClient = supabase, cloudflareCli
           }
         }
 
+        if (currentRoom && currentRoom !== roomName) {
+          socket.leave(currentRoom)
+          removeSocketPresence(currentRoom, userId, socket.id)
+        }
         currentRoom = roomName
         socket.join(roomName)
         addSocketPresence(roomName, userId, socket.id)
@@ -640,6 +644,10 @@ export const setupSocketServer = (ioInstance, dbClient = supabase, cloudflareCli
           return
         }
 
+        if (currentRoom && currentRoom !== roomName) {
+          socket.leave(currentRoom)
+          removeSocketPresence(currentRoom, verified.userId, socket.id)
+        }
         currentRoom = roomName
         socket.join(roomName)
         addSocketPresence(roomName, verified.userId, socket.id)
@@ -1061,7 +1069,7 @@ export const setupSocketServer = (ioInstance, dbClient = supabase, cloudflareCli
           .maybeSingle()
 
         const senderName = userRow?.full_name || data.senderName || 'Participant'
-        const identity = data.identity || socket.user.id
+        const identity = socket.user.id
 
         ioInstance.to(roomName).emit('participant_reaction', {
           identity,
@@ -1105,7 +1113,7 @@ export const setupSocketServer = (ioInstance, dbClient = supabase, cloudflareCli
           .maybeSingle()
 
         const senderName = userRow?.full_name || data.senderName || 'Participant'
-        const identity = data.identity || socket.user.id
+        const identity = socket.user.id
 
         ioInstance.to(roomName).emit('participant_raise_hand', {
           identity,
@@ -1149,7 +1157,7 @@ export const setupSocketServer = (ioInstance, dbClient = supabase, cloudflareCli
           .maybeSingle()
 
         const senderName = userRow?.full_name || data.senderName || 'Participant'
-        const identity = data.identity || socket.user.id
+        const identity = socket.user.id
 
         ioInstance.to(roomName).emit('participant_status_change', {
           identity,

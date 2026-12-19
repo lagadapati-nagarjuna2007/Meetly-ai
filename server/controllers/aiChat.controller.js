@@ -5,7 +5,10 @@ import {
   releaseQuestionQuota,
   completeQuestionReservation,
   incrementRequestCounter,
-  getAIChatResponse
+  getAIChatResponse,
+  getMeetingAssistantResponse,
+  isMeetingRelatedQuestion,
+  OFF_TOPIC_REJECTION_MESSAGE
 } from '../services/aiChat.service.js'
 
 const isUuid = (str) => {
@@ -328,5 +331,241 @@ export const getMeetingTranscriptText = async (req, res) => {
   } catch (err) {
     console.error('[AI Chat Transcript Get Error]:', err)
     return res.status(500).json({ success: false, message: 'Server error retrieving meeting transcript.' })
+  }
+}
+
+/**
+ * Resolves and verifies the authenticated user's current meeting on the server.
+ * Never trusts client-supplied meeting IDs without verifying DB membership.
+ */
+const resolveAuthorizedCurrentMeeting = async (userId, requestedMeetingId = null) => {
+  if (!userId) {
+    return { ok: false, status: 401, message: 'Authentication required.' }
+  }
+
+  const userIdStr = String(userId).trim().toLowerCase()
+  const isHostOf = (m) =>
+    (m.host_id && String(m.host_id).trim().toLowerCase() === userIdStr) ||
+    (m.active_host_id && String(m.active_host_id).trim().toLowerCase() === userIdStr) ||
+    (m.assigned_host_id && String(m.assigned_host_id).trim().toLowerCase() === userIdStr)
+
+  let meeting = null
+
+  if (requestedMeetingId && typeof requestedMeetingId === 'string' && requestedMeetingId.trim()) {
+    const cleanId = requestedMeetingId.trim()
+    const mtgQuery = isUuid(cleanId)
+      ? supabase
+          .from('meetings')
+          .select('meeting_id, meeting_code, meeting_title, meeting_status, host_id, active_host_id, assigned_host_id, duration_minutes, started_at, is_deleted, host:host_id ( full_name )')
+          .eq('meeting_id', cleanId)
+      : supabase
+          .from('meetings')
+          .select('meeting_id, meeting_code, meeting_title, meeting_status, host_id, active_host_id, assigned_host_id, duration_minutes, started_at, is_deleted, host:host_id ( full_name )')
+          .eq('meeting_code', cleanId.toUpperCase())
+
+    const { data: found, error: mtgErr } = await mtgQuery.maybeSingle()
+    if (mtgErr) throw mtgErr
+    if (!found || found.is_deleted === true) {
+      return { ok: false, status: 404, message: 'Meeting not found.' }
+    }
+
+    if (!isHostOf(found)) {
+      const { data: part, error: partErr } = await supabase
+        .from('participants')
+        .select('participant_id, participant_status')
+        .eq('meeting_id', found.meeting_id)
+        .eq('user_id', userId)
+        .maybeSingle()
+
+      if (partErr) throw partErr
+      if (!part || part.participant_status === 'removed') {
+        return { ok: false, status: 403, message: 'Access denied. You do not belong to this meeting.' }
+      }
+    }
+
+    meeting = found
+  } else {
+    // 1. Check if user is hosting an active/waiting meeting
+    const { data: hostedList, error: hostErr } = await supabase
+      .from('meetings')
+      .select('meeting_id, meeting_code, meeting_title, meeting_status, host_id, active_host_id, assigned_host_id, duration_minutes, started_at, is_deleted, host:host_id ( full_name )')
+      .eq('host_id', userId)
+      .eq('is_deleted', false)
+      .in('meeting_status', ['Active', 'Waiting'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+
+    if (hostErr) throw hostErr
+    if (Array.isArray(hostedList) && hostedList.length > 0) {
+      meeting = hostedList[0]
+    } else {
+      // 2. Otherwise check admitted active participant rows
+      const { data: partRows, error: partErr } = await supabase
+        .from('participants')
+        .select('meeting_id, participant_status')
+        .eq('user_id', userId)
+        .in('participant_status', ['joined', 'active', 'disconnected'])
+        .order('joined_at', { ascending: false })
+        .limit(5)
+
+      if (partErr) throw partErr
+
+      for (const row of partRows || []) {
+        const { data: m } = await supabase
+          .from('meetings')
+          .select('meeting_id, meeting_code, meeting_title, meeting_status, host_id, active_host_id, assigned_host_id, duration_minutes, started_at, is_deleted, host:host_id ( full_name )')
+          .eq('meeting_id', row.meeting_id)
+          .maybeSingle()
+
+        if (m && !m.is_deleted && ['Active', 'Waiting'].includes(m.meeting_status)) {
+          meeting = m
+          break
+        }
+      }
+    }
+  }
+
+  if (!meeting) {
+    return { ok: false, status: 404, message: 'No active meeting found for your account.' }
+  }
+
+  return { ok: true, meeting }
+}
+
+/**
+ * GET /api/meetings/ai-assistant/current
+ * Returns verified current meeting context (without leaking private fields).
+ */
+export const getAssistantCurrentMeeting = async (req, res) => {
+  try {
+    const requestedMeetingId = typeof req.query?.meetingId === 'string' ? req.query.meetingId : null
+    const resolved = await resolveAuthorizedCurrentMeeting(req.user?.id, requestedMeetingId)
+
+    if (!resolved.ok) {
+      if (resolved.status === 404 && !requestedMeetingId) {
+        return res.status(200).json({ success: true, hasMeeting: false, meeting: null })
+      }
+      return res.status(resolved.status).json({ success: false, message: resolved.message })
+    }
+
+    const meeting = resolved.meeting
+    const { data: participants } = await supabase
+      .from('participants')
+      .select('participant_id, participant_status, user:user_id ( full_name )')
+      .eq('meeting_id', meeting.meeting_id)
+      .neq('participant_status', 'removed')
+
+    const { data: chunks } = await supabase
+      .from('meeting_transcripts')
+      .select('id')
+      .eq('meeting_id', meeting.meeting_id)
+      .limit(1)
+
+    return res.status(200).json({
+      success: true,
+      hasMeeting: true,
+      meeting: {
+        meeting_id: meeting.meeting_id,
+        meeting_code: meeting.meeting_code,
+        meeting_title: meeting.meeting_title,
+        meeting_status: meeting.meeting_status,
+        duration_minutes: meeting.duration_minutes,
+        started_at: meeting.started_at,
+        host_name: meeting.host?.full_name || 'Host',
+        participant_count: (participants || []).length,
+        has_transcript: Array.isArray(chunks) && chunks.length > 0
+      }
+    })
+  } catch (err) {
+    console.error('[AI Assistant Context Error]:', err)
+    return res.status(500).json({ success: false, message: 'Server error retrieving current meeting context.' })
+  }
+}
+
+/**
+ * POST /api/meetings/ai-assistant/ask
+ * Answers questions strictly grounded in the user's verified current meeting.
+ */
+export const handleAssistantAsk = async (req, res) => {
+  try {
+    const { question, meetingId } = req.body || {}
+
+    if (!question || typeof question !== 'string' || !question.trim()) {
+      return res.status(400).json({ success: false, message: 'Question is required.' })
+    }
+
+    const resolved = await resolveAuthorizedCurrentMeeting(req.user?.id, meetingId)
+    if (!resolved.ok) {
+      return res.status(resolved.status).json({ success: false, message: resolved.message })
+    }
+
+    const meeting = resolved.meeting
+
+    if (!isMeetingRelatedQuestion(question)) {
+      return res.status(200).json({
+        success: true,
+        rejected: true,
+        answer: OFF_TOPIC_REJECTION_MESSAGE
+      })
+    }
+
+    const { data: chunks, error: transcriptErr } = await supabase
+      .from('meeting_transcripts')
+      .select('speaker_name, transcript, english_transcript')
+      .eq('meeting_id', meeting.meeting_id)
+      .order('created_at', { ascending: true })
+
+    if (transcriptErr) throw transcriptErr
+
+    const authoritativeTranscript = (chunks || [])
+      .map((c) => `${c.speaker_name || 'Participant'}: ${c.english_transcript || c.transcript || ''}`)
+      .filter((line) => line.trim() !== '')
+      .join('\n')
+
+    if (!authoritativeTranscript) {
+      return res.status(200).json({
+        success: true,
+        transcriptAvailable: false,
+        answer:
+          'No transcript is available for the current meeting yet. Once audio is transcribed, I can answer questions about what was discussed.'
+      })
+    }
+
+    const { data: participants } = await supabase
+      .from('participants')
+      .select('user:user_id ( full_name )')
+      .eq('meeting_id', meeting.meeting_id)
+      .neq('participant_status', 'removed')
+
+    const participantNames = (participants || [])
+      .map((p) => p.user?.full_name)
+      .filter(Boolean)
+
+    const optimizedTranscript = optimizeTranscript(authoritativeTranscript, question)
+    const answer = await getMeetingAssistantResponse({
+      meetingContext: {
+        title: meeting.meeting_title,
+        code: meeting.meeting_code,
+        status: meeting.meeting_status,
+        hostName: meeting.host?.full_name || 'Host',
+        durationMinutes: meeting.duration_minutes,
+        participantNames
+      },
+      transcript: optimizedTranscript,
+      question: question.trim()
+    })
+
+    return res.status(200).json({
+      success: true,
+      transcriptAvailable: true,
+      meetingId: meeting.meeting_id,
+      answer
+    })
+  } catch (err) {
+    console.error('[AI Assistant Ask Error]:', err)
+    return res.status(500).json({
+      success: false,
+      message: err.message || 'Failed to get AI response. Please try again.'
+    })
   }
 }
