@@ -2347,7 +2347,7 @@ export default function MeetingRoomView({
       {/* Top Header Panel */}
       <header className="room-head h-14 border-b border-white/5 bg-[#080913] px-6 flex items-center justify-between shrink-0 select-none">
         <div className="flex items-center gap-3">
-          <div className="room-logo"><img src="/favicon.svg" width="32" height="32" alt="" /><span>Meetly AI</span></div>
+          <div className="room-logo"><img src="/plane-blue.svg" width="32" height="32" alt="" /><span>Meetly AI</span></div>
           <span className="room-title font-semibold text-sm text-white tracking-wide flex items-center gap-2">
             <span>{meetingData?.meeting_title || 'Live Meeting Room'}</span>
             {isHost && (

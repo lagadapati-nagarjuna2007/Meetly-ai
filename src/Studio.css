@@ -39,41 +39,37 @@ html .entry-body button[type=submit]:hover {background:#063f36}
 
 /* Workspace */
 .workspace {
-  --surface:#101d1e; --panel:#162628; --line:#2b3b3c; --ink:#eff6f1;
-  --soft:#a5bab9; --accent:#81dec6; --wash:#203f3d;
+  color-scheme:dark; --surface:#0b1221; --panel:#131f35; --line:#2b4060; --ink:#f6f9ff;
+  --soft:#bbcae0; --accent:#92d0ff; --wash:#1b365d;
   background:var(--surface); color:var(--ink); display:flex; height:100dvh;
 }
-.light .workspace {
-  --surface:#f9faf6; --panel:white; --line:#dce4df; --ink:#142f2b;
-  --soft:#526963; --accent:#076953; --wash:#dfefe8;
-}
-:is(.entry,.workspace) :focus-visible {outline:3px solid #319e89;outline-offset:3px}
+:is(.entry,.workspace) :focus-visible {outline:3px solid #529ffd;outline-offset:3px}
 .rail {width:235px;flex:none;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
 .rail header {padding:34px 26px 38px;display:flex;align-items:center;justify-content:space-between}
 .rail header button {display:none}
 .rail-body {display:flex;flex:1;flex-direction:column;padding:0 14px 16px;overflow:auto}
 .rail nav {display:grid;gap:5px;margin-bottom:30px}
 .rail :is(a,button) {display:flex;align-items:center;gap:13px;padding:13px 15px;font-size:15px;color:var(--soft);font-weight:530;cursor:pointer;border-radius:10px}
-.rail nav a.active,.rail :is(a,button):hover {color:var(--accent);background:var(--wash)}
-.rail .theme {margin-top:auto;font-size:14px}
-.rail .account {margin-top:16px;border-top:1px solid var(--line);padding:20px 10px 7px;color:var(--ink)}
-.account :is(b,img) {display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;background:#fbc398;color:#173f37;object-fit:cover}
+.rail nav a.active {color:#fff;background:#1c4483}
+.rail :is(a,button):hover {color:var(--accent);background:var(--wash)}
+.rail .account {margin-top:auto;border-top:1px solid var(--line);padding:20px 10px 7px;color:var(--ink)}
+.account :is(b,img) {display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;background:#b5d9ff;color:#10264a;object-fit:cover}
 .account svg,.ask svg:last-child {margin-left:auto;flex:none}
 .desk {flex:1;min-width:0;overflow:auto;padding:clamp(22px,4vw,72px)}
 .desk-content {margin:auto;max-width:1140px}
 .home {display:grid;grid-template-columns:minmax(0,1fr);gap:34px}
-.launch {border-radius:20px;background:#cde8df;color:#0b3834;position:relative;overflow:hidden;isolation:isolate}
-.launch:after {content:"";position:absolute;inset:0 0 0 46%;background:url(/horizon.svg#landscape) center 61%/cover;mask-image:linear-gradient(to right,transparent,#000 32%);z-index:-1}
+.launch {border-radius:20px;background:#cfe7ff;color:#071931;position:relative;overflow:hidden;isolation:isolate}
+.launch:after {content:"";position:absolute;inset:0 0 0 46%;background:url(/alpine.svg) center 61%/cover;mask-image:linear-gradient(to right,transparent,#000 32%);z-index:-1}
 .launch>div {padding:clamp(32px,4vw,60px) 4%;width:67%}
-.launch time {font-size:14px;font-weight:550;color:#346459}
+.launch time {font-size:14px;font-weight:550;color:#294970}
 .launch h1 {font-size:clamp(32px,3.3vw,52px);letter-spacing:-.055em;line-height:1.1;font-weight:600;overflow-wrap:anywhere;margin:10px 0 32px}
 .launch-actions {display:flex;gap:10px;flex-wrap:wrap}
 .home button {cursor:pointer}
 .launch-actions button,.ask,.recent-title button {display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;transition:background .18s}
-.launch-actions button {padding:14px 19px;border-radius:10px;background:#08493e;color:white}
-.launch-actions button+button {background:#fcfdf8;color:#0b453a}
-.launch-actions button:hover {background:#146959}
-.launch-actions button+button:hover {background:#e8f6ef}
+.launch-actions button {padding:14px 19px;border-radius:10px;background:#093cb8;color:white}
+.launch-actions button+button {background:#fff;color:#0b2046}
+.launch-actions button:hover {background:#1652ce}
+.launch-actions button+button:hover {background:#e5f1ff}
 .recent-title {display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:8px}
 .recent-title h2 {font-size:22px;letter-spacing:-.7px;font-weight:620}
 .recent-title button,.ask {color:var(--accent)}
@@ -92,7 +88,7 @@ html .entry-body button[type=submit]:hover {background:#063f36}
 .workspace .glassmorphism {background:var(--panel);border-color:var(--line)}
 .workspace .glassmorphism :is(input,label,button,.text-xs) {font-size:14px}
 .workspace .glassmorphism .text-gray-500 {font-size:12px;color:var(--soft)}
-html .workspace .glassmorphism button[type=submit] {background:#08735f;color:white!important;box-shadow:none}
+html .workspace .glassmorphism button[type=submit] {background:#1654cd;color:white!important;box-shadow:none}
 @media(max-width:1050px) {
  .rail {width:205px}
  .launch>div {width:75%}

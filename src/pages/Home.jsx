@@ -213,7 +213,7 @@ export default function Home() {
                     }}
                     className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                       meetingDuration === mins
-                        ? 'bg-[#08735f]/25 border-[#259e83] text-white shadow-none'
+                        ? 'bg-[#1956ce]/25 border-[#6db0ff] text-white shadow-none'
                         : 'bg-white/2 border-white/5 text-gray-400 hover:text-white hover:border-white/20'
                     }`}
                   >
@@ -235,7 +235,7 @@ export default function Home() {
                   onClick={() => setMeetingType('public')}
                   className={`py-2.5 px-4 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                     meetingType === 'public'
-                      ? 'bg-[#259e83]/15 border-[#259e83]/50 text-white'
+                      ? 'bg-[#6db0ff]/15 border-[#6db0ff]/50 text-white'
                       : 'bg-white/2 border-white/5 text-gray-400 hover:text-white'
                   }`}
                 >
@@ -247,7 +247,7 @@ export default function Home() {
                   onClick={() => setMeetingType('private')}
                   className={`py-2.5 px-4 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                     meetingType === 'private'
-                      ? 'bg-[#259e83]/15 border-[#259e83]/50 text-white'
+                      ? 'bg-[#6db0ff]/15 border-[#6db0ff]/50 text-white'
                       : 'bg-white/2 border-white/5 text-gray-400 hover:text-white'
                   }`}
                 >
@@ -276,7 +276,7 @@ export default function Home() {
                 role="switch" aria-label="AI summaries" aria-checked={enableAiAnalyzer}
                 onClick={() => setEnableAiAnalyzer(!enableAiAnalyzer)}
                 className={`w-10 h-6 rounded-full p-1 transition-all duration-300 focus:outline-none cursor-pointer shrink-0 ${
-                  enableAiAnalyzer ? 'bg-[#08735f]' : 'bg-slate-800'
+                  enableAiAnalyzer ? 'bg-[#1956ce]' : 'bg-slate-800'
                 }`}
               >
                 <div
@@ -297,7 +297,7 @@ export default function Home() {
                 role="switch" aria-label="AI attendance" aria-checked={enableAiAttendance}
                 onClick={() => setEnableAiAttendance(!enableAiAttendance)}
                 className={`w-10 h-6 rounded-full p-1 transition-all duration-300 focus:outline-none cursor-pointer shrink-0 ${
-                  enableAiAttendance ? 'bg-[#08735f]' : 'bg-slate-800'
+                  enableAiAttendance ? 'bg-[#1956ce]' : 'bg-slate-800'
                 }`}
               >
                 <div
@@ -319,7 +319,7 @@ export default function Home() {
         ) : (
           <div className="flex flex-col gap-4.5 text-center py-1">
             <div className="flex flex-col items-center gap-1.5">
-              <div className="w-9 h-9 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mb-1 border border-emerald-500/10">
+              <div className="w-9 h-9 rounded-full bg-sky-500/20 text-sky-300 flex items-center justify-center mb-1 border border-sky-500/10">
                 <CheckCircle size={18} />
               </div>
               <h3 className="text-sm font-bold text-white">Meeting Code Generated!</h3>

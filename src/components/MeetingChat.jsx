@@ -901,11 +901,10 @@ export default function MeetingChat({
           <div className="flex-1 overflow-y-auto space-y-3 pr-1 py-1">
             {displayedMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-4 text-gray-500 select-none">
-                <svg viewBox="0 0 176 120" width="148" className="chat-plane" aria-hidden="true">
-                  <path d="M10 94C67 122 76 44 45 66S64 126 109 56" stroke="#8ddcc0" strokeWidth="2" strokeDasharray="5 8" strokeLinecap="round" fill="none"/>
-                  <path d="M71 35L161 9 123 84 108 53Z" fill="#9cf6d1"/>
-                  <path d="M108 53L161 9 113 64 98 76Z" fill="#399d7d"/>
-                  <path d="M71 35L161 9 108 53Z" fill="#cefce6"/>
+                <svg viewBox="0 0 100 100" width="96" className="chat-plane" aria-hidden="true"
+                  fill="none" stroke="#65aaff" strokeWidth="4" strokeLinejoin="round" strokeLinecap="round">
+                  <path d="M12 48 78 20 54 87 39 61Z M39 61 77 21 M32 58 33 77 42 66"/>
+                  <path d="M66 10 69 4 M83 10 88 5 M91 24 97 22"/>
                 </svg>
                 <p className="empty-title">{activeTab === 'everyone' ? 'No messages yet' : `Chat with ${selectedRecipient?.name}`}</p>
               </div>

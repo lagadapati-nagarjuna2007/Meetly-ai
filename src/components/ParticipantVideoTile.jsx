@@ -126,20 +126,22 @@ export default function ParticipantVideoTile({
   }, [])
 
   const toggleFullscreen = useCallback(async () => {
-    try {
-      if (!document.fullscreenElement) {
-        if (containerRef.current?.requestFullscreen) {
-          await containerRef.current.requestFullscreen()
-        }
-      } else {
-        if (document.exitFullscreen) {
-          await document.exitFullscreen()
-        }
-      }
-    } catch (err) {
-      console.warn('[ParticipantVideoTile] Fullscreen error:', err)
+    const tile = containerRef.current
+    if (!tile) return
+    if (document.fullscreenElement === tile) {
+      await document.exitFullscreen().catch(() => {})
+      return
     }
-  }, [])
+    if (tile.requestFullscreen && document.fullscreenEnabled !== false) {
+      try {
+        await tile.requestFullscreen()
+        return
+      } catch {
+        // Embedded browsers may deny native fullscreen. Use the in-app stage.
+      }
+    }
+    onExpand?.(participant.identity || participant.sid || participant.id)
+  }, [onExpand, participant])
 
   // Pointer panning handlers (active only when zoom > 100%)
   const handlePointerDown = (e) => {
@@ -449,9 +451,9 @@ export default function ParticipantVideoTile({
 
       {/* Name Tag Bottom Bar */}
       <div className="call-name absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/5 text-[10px] font-bold text-white z-15 flex items-center gap-1.5 pointer-events-none shadow-md">
-        {!micEnabled ? <MicOff size={15} color="#ff8177"/> : speaking ? <AudioLines size={18} color="#76f2bf"/> : <Mic size={15}/>}
+        {!micEnabled ? <MicOff size={15} color="#ff8177"/> : speaking ? <AudioLines size={18} color="#85caff"/> : <Mic size={15}/>}
         <span className="truncate">{displayName}{isCurrentUser && ' (You)'}</span>
-        {role === 'host' && <span>· Host</span>}
+        {role === 'host' && <span className="host-tag">Host</span>}
         {raisedHand && <span className="text-amber-400">✋</span>}
         {status === 'be_right_back' && <span className="text-amber-400">⌛</span>}
       </div>
