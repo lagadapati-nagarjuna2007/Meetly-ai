@@ -1048,7 +1048,7 @@ export default function MeetingCard({ meeting, index = 0, onDeleted }) {
 
   return (
     <>
-      <div className="flex items-center justify-between p-4 bg-[#0d111d]/50 hover:bg-[#131a2e]/60 rounded-2xl border border-white/5 transition-all duration-200 group">
+      <div className="meeting-row flex items-center justify-between p-4 bg-[#0d111d]/50 hover:bg-[#131a2e]/60 rounded-2xl border border-white/5 transition-all duration-200 group">
         {/* Left Column: Meeting Details */}
         <div className="flex items-center gap-4.5 min-w-0">
           {/* Video Icon Block */}
@@ -1089,6 +1089,7 @@ export default function MeetingCard({ meeting, index = 0, onDeleted }) {
           {/* Settings options dots */}
           <div className="relative">
             <button
+              aria-label="Meeting options" aria-expanded={dropdownOpen}
               onClick={() => setDropdownOpen(!dropdownOpen)}
               className="text-gray-600 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-all duration-200 cursor-pointer"
             >

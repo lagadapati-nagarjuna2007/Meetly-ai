@@ -10,10 +10,8 @@ import Button from '../components/Button'
 import {
   Video,
   UserPlus,
-  Calendar,
   Sparkles,
   ArrowRight,
-  Plus,
   Copy,
   CheckCircle
 } from 'lucide-react'
@@ -144,147 +142,40 @@ export default function Home() {
     navigate(`/meeting/${code}`)
   }
 
+  const now = new Date()
+  const firstName = user?.name?.trim().split(/\s+/)[0]
+  const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 17 ? 'Good afternoon' : 'Good evening'
+
   return (
-    <div className="flex flex-col gap-6 w-full relative">
-      
-      {/* Top Header Row with Window Controls */}
-      <div className="flex items-center justify-between">
-        <div className="text-left">
-          <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">
-            Hi, {user?.name.split(' ')[0] || 'Nagarjuna'}! 👋
-          </h1>
-          <p className="text-[11px] text-gray-500 font-semibold">Ready to meet and collaborate?</p>
-        </div>
-        
-        {/* Schedule meeting button */}
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => showToast('Scheduling feature coming in Phase 2!', 'info')}
-            className="flex items-center gap-2 px-3.5 py-1.8 border border-[#8b5cf6]/30 hover:border-[#8b5cf6]/60 rounded-xl text-[10px] font-bold text-[#c084fc] bg-[#8b5cf6]/5 hover:bg-[#8b5cf6]/10 transition-all duration-200 cursor-pointer"
-          >
-            <Calendar size={13} />
-            <span>Schedule Meeting</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Two Large Action Boxes (Centered contents to match mockup) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* New Meeting Card */}
-        <div
-          onClick={handleOpenCreateModal}
-          className="bg-gradient-to-br from-[#4c1d95]/40 via-[#2e1065]/25 to-[#0c051a] hover:from-[#4c1d95]/50 hover:via-[#2e1065]/35 border border-purple-500/10 hover:purple-500/20 p-8 rounded-3xl flex flex-col items-center justify-between h-56 cursor-pointer transition-all duration-300 relative group overflow-hidden"
-        >
-          {/* Top Video Icon */}
-          <div className="w-12 h-12 rounded-2xl bg-purple-500/10 border border-purple-500/15 flex items-center justify-center text-purple-400 shadow-md mt-1">
-            <Video size={20} />
-          </div>
-
-          {/* Centered Texts */}
-          <div className="flex flex-col items-center text-center gap-0.5 mb-8">
-            <h2 className="text-sm font-bold text-white tracking-wide">New Meeting</h2>
-            <p className="text-[10px] text-purple-200/50 font-semibold">Start an instant meeting</p>
-          </div>
-
-          {/* Centered Bottom Arrow Button */}
-          <div className="absolute bottom-5 w-8 h-8 rounded-full bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/20 flex items-center justify-center text-white transition-all duration-200">
-            <ArrowRight size={14} />
+    <div className="home">
+      <header className="launch">
+        <div>
+          <time>{now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</time>
+          <h1>{greeting}{firstName && ', ' + firstName}</h1>
+          <div className="launch-actions">
+            <button onClick={handleOpenCreateModal}><Video size={19}/>New meeting</button>
+            <button onClick={() => setIsJoinOpen(true)}><UserPlus size={19}/>Join meeting</button>
           </div>
         </div>
-
-        {/* Join Meeting Card */}
-        <div
-          onClick={() => setIsJoinOpen(true)}
-          className="bg-gradient-to-br from-[#1e3a8a]/40 via-[#172554]/25 to-[#080718] hover:from-[#1e3a8a]/50 hover:via-[#172554]/35 border border-blue-500/10 hover:border-blue-500/20 p-8 rounded-3xl flex flex-col items-center justify-between h-56 cursor-pointer transition-all duration-300 relative group overflow-hidden"
-        >
-          {/* Top User Add Icon */}
-          <div className="w-12 h-12 rounded-2xl bg-blue-500/10 border border-blue-500/15 flex items-center justify-center text-blue-400 shadow-md mt-1">
-            <UserPlus size={20} />
-          </div>
-
-          {/* Centered Texts */}
-          <div className="flex flex-col items-center text-center gap-0.5 mb-8">
-            <h2 className="text-sm font-bold text-white tracking-wide">Join Meeting</h2>
-            <p className="text-[10px] text-blue-200/50 font-semibold">Enter meeting code to join</p>
-          </div>
-
-          {/* Centered Bottom Arrow Button */}
-          <div className="absolute bottom-5 w-8 h-8 rounded-full bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/20 flex items-center justify-center text-white transition-all duration-200">
-            <ArrowRight size={14} />
-          </div>
+      </header>
+      <section>
+        <div className="recent-title">
+          <h2>Recent meetings</h2>
+          <button onClick={() => navigate('/history')}>View history <ArrowRight size={16}/></button>
         </div>
-      </div>
-
-      {/* Recent Meetings Header & List */}
-      <div className="flex flex-col gap-3.5">
-        <div className="flex items-center justify-between px-0.5">
-          <h2 className="text-xs font-bold text-white tracking-wide">Recent Meetings</h2>
-          <button
-            onClick={() => navigate('/history')}
-            className="text-[10px] font-bold text-[#8b5cf6] hover:text-[#a78bfa] flex items-center gap-1 transition-colors cursor-pointer"
-          >
-            <span>View all</span>
-            <ArrowRight size={12} />
-          </button>
-        </div>
-
-        {/* Meeting Cards Stack */}
-        <div className="flex flex-col gap-2.5">
-          {meetings && meetings.length > 0 ? (
-            meetings.slice(0, 4).map((mtg, index) => (
-              <MeetingCard key={mtg.id} meeting={mtg} index={index} />
-            ))
-          ) : (
-            <div className="flex flex-col items-center justify-center py-10 px-4 bg-white/2 border border-white/5 rounded-2xl gap-3 text-center">
-              <div className="w-9 h-9 rounded-full bg-white/5 flex items-center justify-center text-gray-400">
-                <Video size={16} />
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <h3 className="text-xs font-semibold text-white">No meetings yet</h3>
-                <p className="text-[10px] text-gray-500">Create your first meeting.</p>
-              </div>
-              <button
-                onClick={handleOpenCreateModal}
-                className="mt-1 px-3 py-1.8 bg-[#7c3aed] hover:bg-[#8b5cf6] text-white rounded-xl text-[10px] font-bold transition-all duration-200 cursor-pointer shadow-md"
-              >
-                Create Meeting
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Floating Add Action Button (Overlaps page at bottom-right) */}
-      <button
-        onClick={handleOpenCreateModal}
-        className="fixed bottom-6 right-6 w-11 h-11 bg-[#7c3aed] hover:bg-[#8b5cf6] text-white rounded-full flex items-center justify-center shadow-lg shadow-purple-900/40 transition-all duration-200 cursor-pointer hover:rotate-90 z-20"
-      >
-        <Plus size={18} />
+        {meetings?.length ? meetings.slice(0, 4).map((mtg, index) => (
+          <MeetingCard key={mtg.id} meeting={mtg} index={index} />
+        )) : (
+          <div className="no-meetings">
+            <Video size={28}/>
+            <h3>No meetings yet</h3>
+            <p>Meetings you start or join will appear here.</p>
+          </div>
+        )}
+      </section>
+      <button className="ask" onClick={() => navigate('/ai-assistant')}>
+        <Sparkles size={19}/>Ask about a past meeting<ArrowRight size={18}/>
       </button>
-
-      {/* AI Assistant Banner */}
-      <div className="mt-2 p-4 rounded-2xl border border-white/5 bg-[#0a0c16]/50 flex flex-col sm:flex-row items-center justify-between gap-4 select-none">
-        <div className="flex items-center gap-3.5 text-left">
-          {/* Bot circle icon */}
-          <div className="w-9 h-9 rounded-full bg-[#7c3aed]/10 border border-[#7c3aed]/20 flex items-center justify-center text-[#8b5cf6] shrink-0">
-            {/* Robot SVG icon */}
-            <svg className="w-4 h-4 fill-current" viewBox="0 0 24 24">
-              <path d="M19 8h-1.18c-.46-2.28-2.48-4-4.82-4s-4.36 1.72-4.82 4H7c-1.1 0-2 .9-2 2v3c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3c0-1.1-.9-2-2-2zM7.5 13c-.83 0-1.5-.67-1.5-1.5S6.67 10 7.5 10s1.5.67 1.5 1.5S8.33 13 7.5 13zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
-            </svg>
-          </div>
-          <div className="flex flex-col">
-            <h3 className="text-xs font-bold text-white leading-normal">Need help with your meetings?</h3>
-            <p className="text-[10px] text-gray-500 font-semibold">Ask AI Assistant for summaries, insights and more.</p>
-          </div>
-        </div>
-        <button
-          onClick={() => navigate('/ai-assistant')}
-          className="flex items-center gap-1.5 px-3 py-1.8 border border-[#8b5cf6]/20 hover:border-[#8b5cf6]/40 rounded-xl text-[10px] font-bold text-[#c084fc] bg-[#8b5cf6]/5 hover:bg-[#8b5cf6]/10 transition-all duration-200 cursor-pointer"
-        >
-          <Sparkles size={11} className="opacity-80" />
-          <span>Ask AI</span>
-        </button>
-      </div>
 
       {/* CREATE MODAL */}
       <Modal
@@ -301,7 +192,7 @@ export default function Home() {
             <Input
               label="Meeting Name"
               type="text"
-              placeholder="e.g. AI Architecture Sync"
+              placeholder="e.g. Project review"
               value={meetingName}
               onChange={(e) => setMeetingName(e.target.value)}
             />
@@ -314,7 +205,7 @@ export default function Home() {
               <div className="grid grid-cols-4 gap-2 mt-1.5">
                 {[5, 15, 30, 40].map((mins) => (
                   <button
-                    key={mins}
+                    key={mins} aria-pressed={meetingDuration === mins}
                     type="button"
                     onClick={() => {
                       setMeetingDuration(mins)
@@ -322,7 +213,7 @@ export default function Home() {
                     }}
                     className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                       meetingDuration === mins
-                        ? 'bg-[#7c3aed]/25 border-[#8b5cf6] text-white shadow-md shadow-purple-900/30'
+                        ? 'bg-[#08735f]/25 border-[#259e83] text-white shadow-none'
                         : 'bg-white/2 border-white/5 text-gray-400 hover:text-white hover:border-white/20'
                     }`}
                   >
@@ -340,10 +231,11 @@ export default function Home() {
               <div className="grid grid-cols-2 gap-3 mt-1.5">
                 <button
                   type="button"
+                  aria-pressed={meetingType === 'public'}
                   onClick={() => setMeetingType('public')}
                   className={`py-2.5 px-4 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                     meetingType === 'public'
-                      ? 'bg-[#8b5cf6]/15 border-[#8b5cf6]/50 text-white'
+                      ? 'bg-[#259e83]/15 border-[#259e83]/50 text-white'
                       : 'bg-white/2 border-white/5 text-gray-400 hover:text-white'
                   }`}
                 >
@@ -351,10 +243,11 @@ export default function Home() {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={meetingType === 'private'}
                   onClick={() => setMeetingType('private')}
                   className={`py-2.5 px-4 rounded-xl text-xs font-bold border transition-all duration-200 cursor-pointer ${
                     meetingType === 'private'
-                      ? 'bg-[#8b5cf6]/15 border-[#8b5cf6]/50 text-white'
+                      ? 'bg-[#259e83]/15 border-[#259e83]/50 text-white'
                       : 'bg-white/2 border-white/5 text-gray-400 hover:text-white'
                   }`}
                 >
@@ -375,14 +268,15 @@ export default function Home() {
 
             <div className="flex items-center justify-between p-3.5 bg-white/2 border border-white/5 rounded-2xl mt-1 text-left">
               <div className="flex flex-col gap-0.5">
-                <span className="text-xs font-bold text-white">Enable AI Analyzer</span>
+                <span className="text-xs font-bold text-white">AI summaries</span>
                 <span className="text-[10px] text-gray-500 font-semibold">Record transcripts and generate summaries</span>
               </div>
               <button
                 type="button"
+                role="switch" aria-label="AI summaries" aria-checked={enableAiAnalyzer}
                 onClick={() => setEnableAiAnalyzer(!enableAiAnalyzer)}
                 className={`w-10 h-6 rounded-full p-1 transition-all duration-300 focus:outline-none cursor-pointer shrink-0 ${
-                  enableAiAnalyzer ? 'bg-[#7c3aed]' : 'bg-slate-800'
+                  enableAiAnalyzer ? 'bg-[#08735f]' : 'bg-slate-800'
                 }`}
               >
                 <div
@@ -395,14 +289,15 @@ export default function Home() {
 
             <div className="flex items-center justify-between p-3.5 bg-white/2 border border-white/5 rounded-2xl mt-1 text-left">
               <div className="flex flex-col gap-0.5">
-                <span className="text-xs font-bold text-white">Enable AI Attendance</span>
-                <span className="text-[10px] text-gray-500 font-semibold">Automatically calculate participant attendance using AI Face Detection</span>
+                <span className="text-xs font-bold text-white">AI attendance</span>
+                <span className="text-[10px] text-gray-500 font-semibold">Track attendance using face detection</span>
               </div>
               <button
                 type="button"
+                role="switch" aria-label="AI attendance" aria-checked={enableAiAttendance}
                 onClick={() => setEnableAiAttendance(!enableAiAttendance)}
                 className={`w-10 h-6 rounded-full p-1 transition-all duration-300 focus:outline-none cursor-pointer shrink-0 ${
-                  enableAiAttendance ? 'bg-[#7c3aed]' : 'bg-slate-800'
+                  enableAiAttendance ? 'bg-[#08735f]' : 'bg-slate-800'
                 }`}
               >
                 <div
@@ -441,7 +336,7 @@ export default function Home() {
 
               <div className="flex flex-col gap-1 text-left">
                 <span className="text-[9px] font-bold text-gray-500 uppercase">Room Link</span>
-                <span className="text-[11px] font-medium text-gray-300 truncate">https://meetly.ai/room/{createdMtg.id}</span>
+                <span className="text-[11px] font-medium text-gray-300 truncate">{window.location.origin}/meeting/{createdMtg.id}</span>
               </div>
             </div>
 

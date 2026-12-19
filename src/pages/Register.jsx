@@ -90,9 +90,9 @@ export default function Register() {
       <div className="flex flex-col gap-4">
         {/* Title */}
         <div>
-          <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">Create Your Account</h1>
+          <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">Create your account</h1>
           <p className="text-[11px] text-gray-500 font-semibold">
-            Join <span className="text-[#8b5cf6] font-bold">Meetly AI</span> and transform the way you meet.
+            Use your email or Google account to get started.
           </p>
         </div>
 
@@ -130,6 +130,7 @@ export default function Register() {
             />
             <button
               type="button"
+              aria-label="Toggle password visibility"
               onClick={() => setShowPassword(!showPassword)}
               className="absolute right-3.5 bottom-3.5 text-gray-500 hover:text-white cursor-pointer transition-colors duration-200"
             >
@@ -149,6 +150,7 @@ export default function Register() {
             />
             <button
               type="button"
+              aria-label="Toggle password visibility"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className="absolute right-3.5 bottom-3.5 text-gray-500 hover:text-white cursor-pointer transition-colors duration-200"
             >
@@ -211,14 +213,6 @@ export default function Register() {
 
       {/* Spacing buffer */}
       <div className="pt-2" />
-
-      {/* Footer secure lock */}
-      <div className="flex items-center justify-center gap-2 text-[10px] text-gray-600 font-semibold select-none border-t border-white/3 pt-3">
-        <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-          <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z" />
-        </svg>
-        <span>Your data is secure and encrypted</span>
-      </div>
     </div>
   )
 }

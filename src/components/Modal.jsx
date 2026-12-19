@@ -16,18 +16,18 @@ export default function Modal({ isOpen, onClose, title, children }) {
           />
           
           {/* Modal Container */}
-          <motion.div
+          <motion.div role="dialog" aria-modal="true" aria-label={title}
             initial={{ scale: 0.95, opacity: 0, y: 15 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.95, opacity: 0, y: 15 }}
             transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-            className="relative z-10 w-full max-w-lg glassmorphism rounded-2xl p-6 overflow-hidden border border-white/10 shadow-2xl flex flex-col gap-4 text-left"
+            className="relative z-10 w-full max-w-lg glassmorphism rounded-2xl p-6 max-h-[92dvh] overflow-y-auto border border-white/10 shadow-2xl flex flex-col gap-4 text-left"
           >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-white/5 pb-3">
               <h3 className="text-lg font-semibold text-white tracking-wide">{title}</h3>
               <button
-                onClick={onClose}
+                aria-label="Close" onClick={onClose}
                 className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-all duration-200 cursor-pointer"
               >
                 <X size={18} />

@@ -1,0 +1,139 @@
+/* The horizon artwork is shared by the entry screens and meeting launcher. */
+.wordmark {display:inline-flex;align-items:center;gap:10px;font-size:22px;letter-spacing:-1px;font-weight:750;white-space:nowrap}
+.entry {height:100dvh;overflow:auto;background:#fcfcf8;color:#122e2c;display:grid;grid-template-columns:1fr 1fr;padding:18px}
+.poster {background:#cde8df;min-height:670px;border-radius:22px;padding:clamp(32px,min(4vw,6vh),82px);position:relative;overflow:hidden;isolation:isolate}
+.poster h2 {font-weight:580;letter-spacing:-.065em;line-height:1.04;font-size:clamp(38px,min(4.65vw,7.4vh),94px);margin-top:clamp(36px,6vh,98px)}
+.poster em {font-family:Georgia,serif;font-weight:400;letter-spacing:-.055em}
+.poster p {font-size:16px;line-height:1.5;margin-top:20px;max-width:330px;color:#315951}
+.entry-body {width:min(390px,82%);margin:auto;padding:38px 0}
+.entry-body>.wordmark {display:none}
+.entry-body>div {max-width:none;height:auto}
+.entry-body h1 {font-size:34px;letter-spacing:-1.4px;line-height:1.25;margin-bottom:9px}
+html .entry-body :is(h1,.text-white,label,.text-gray-200,.text-gray-300) {color:#152f2c!important}
+.entry-body :is(p,span,a,button,label):not(.wordmark) {font-size:14px;letter-spacing:normal}
+html .entry-body :is(.text-gray-500,.text-gray-600,.text-gray-400) {color:#526763!important;font-weight:450}
+.entry-body a {color:#056b5b;font-weight:650}
+.entry-body a:hover {text-decoration:underline}
+.entry-body input {background:white;border-color:#cbd6d1;color:#142d29;font-size:16px;border-radius:10px;min-height:48px}
+.entry-body input::placeholder {color:#788783;font-size:14px}
+.entry-body input:focus {border-color:#087662;box-shadow:0 0 0 3px #1073541c}
+html .entry-body button[type=submit] {background:#075749;color:white!important;box-shadow:none;min-height:48px;border-radius:10px;font-weight:600}
+html .entry-body button[type=submit]:hover {background:#063f36}
+.entry-body button[type=submit] span {color:white}
+.entry-body button:has(svg[viewBox="0 0 24 24"] path[fill="#4285F4"]) {background:white;border:1px solid #cbd6d1;min-height:48px;border-radius:10px;font-weight:600;box-shadow:none}
+.entry-body button:has(path[fill="#4285F4"]):hover {background:#eef4f0}
+.entry-body button:has(path[fill="#4285F4"]) svg {width:19px;height:19px}
+.entry-body .h-px {background:#dce3df}
+.entry-body .h-px+span {font-size:13px;text-transform:none}
+.entry-body form input[type=password] {padding-right:44px}
+@media(min-width:801px) {
+ .poster:after {content:"";position:absolute;inset:auto 0 0;height:min(51%,40vw);background:url(/horizon.svg) center top/cover no-repeat;z-index:-1}
+}
+@media(max-width:800px) {
+ .entry {display:flex;padding:0 24px}
+ .poster {display:none}
+ .entry-body {width:min(100%,390px);padding:32px 0}
+ .entry-body>.wordmark {display:flex;margin-bottom:44px}
+ .entry-body h1 {font-size:30px}
+}
+
+/* Workspace */
+.workspace {
+  --surface:#101d1e; --panel:#162628; --line:#2b3b3c; --ink:#eff6f1;
+  --soft:#a5bab9; --accent:#81dec6; --wash:#203f3d;
+  background:var(--surface); color:var(--ink); display:flex; height:100dvh;
+}
+.light .workspace {
+  --surface:#f9faf6; --panel:white; --line:#dce4df; --ink:#142f2b;
+  --soft:#526963; --accent:#076953; --wash:#dfefe8;
+}
+:is(.entry,.workspace) :focus-visible {outline:3px solid #319e89;outline-offset:3px}
+.rail {width:235px;flex:none;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.rail header {padding:34px 26px 38px;display:flex;align-items:center;justify-content:space-between}
+.rail header button {display:none}
+.rail-body {display:flex;flex:1;flex-direction:column;padding:0 14px 16px;overflow:auto}
+.rail nav {display:grid;gap:5px;margin-bottom:30px}
+.rail :is(a,button) {display:flex;align-items:center;gap:13px;padding:13px 15px;font-size:15px;color:var(--soft);font-weight:530;cursor:pointer;border-radius:10px}
+.rail nav a.active,.rail :is(a,button):hover {color:var(--accent);background:var(--wash)}
+.rail .theme {margin-top:auto;font-size:14px}
+.rail .account {margin-top:16px;border-top:1px solid var(--line);padding:20px 10px 7px;color:var(--ink)}
+.account :is(b,img) {display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:50%;background:#fbc398;color:#173f37;object-fit:cover}
+.account svg,.ask svg:last-child {margin-left:auto;flex:none}
+.desk {flex:1;min-width:0;overflow:auto;padding:clamp(22px,4vw,72px)}
+.desk-content {margin:auto;max-width:1140px}
+.home {display:grid;grid-template-columns:minmax(0,1fr);gap:34px}
+.launch {border-radius:20px;background:#cde8df;color:#0b3834;position:relative;overflow:hidden;isolation:isolate}
+.launch:after {content:"";position:absolute;inset:0 0 0 46%;background:url(/horizon.svg#landscape) center 61%/cover;mask-image:linear-gradient(to right,transparent,#000 32%);z-index:-1}
+.launch>div {padding:clamp(32px,4vw,60px) 4%;width:67%}
+.launch time {font-size:14px;font-weight:550;color:#346459}
+.launch h1 {font-size:clamp(32px,3.3vw,52px);letter-spacing:-.055em;line-height:1.1;font-weight:600;overflow-wrap:anywhere;margin:10px 0 32px}
+.launch-actions {display:flex;gap:10px;flex-wrap:wrap}
+.home button {cursor:pointer}
+.launch-actions button,.ask,.recent-title button {display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;transition:background .18s}
+.launch-actions button {padding:14px 19px;border-radius:10px;background:#08493e;color:white}
+.launch-actions button+button {background:#fcfdf8;color:#0b453a}
+.launch-actions button:hover {background:#146959}
+.launch-actions button+button:hover {background:#e8f6ef}
+.recent-title {display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:8px}
+.recent-title h2 {font-size:22px;letter-spacing:-.7px;font-weight:620}
+.recent-title button,.ask {color:var(--accent)}
+.recent-title button:hover {text-decoration:underline}
+.no-meetings {text-align:center;padding:42px 12px;border:1px dashed var(--line);border-radius:14px;color:var(--soft);font-size:14px}
+.no-meetings svg {margin:0 auto 12px;color:var(--accent)}
+.no-meetings h3 {font-size:17px;font-weight:600;color:var(--ink);margin-bottom:5px}
+.ask {border-top:1px solid var(--line);padding:20px 4px;text-align:left}
+.ask:hover {color:var(--ink)}
+.workspace .meeting-row {background:var(--panel);border-color:var(--line);gap:12px;border-radius:12px;margin-bottom:8px}
+.meeting-row h3 {font-size:16px;letter-spacing:-.3px}
+.workspace .meeting-row>div:first-child>div:first-child,.workspace .meeting-row>div:nth-child(2)>button {color:var(--accent);background:var(--wash);border:none}
+.workspace .meeting-row>div:nth-child(2)>button {font-size:13px;padding:10px 14px}
+.workspace .meeting-row :is(.text-gray-500,.text-gray-600,.text-gray-700) {color:var(--soft);font-size:13px;font-weight:450}
+.meeting-row .relative>button {min-width:34px;min-height:38px;display:grid;place-items:center}
+.workspace .glassmorphism {background:var(--panel);border-color:var(--line)}
+.workspace .glassmorphism :is(input,label,button,.text-xs) {font-size:14px}
+.workspace .glassmorphism .text-gray-500 {font-size:12px;color:var(--soft)}
+html .workspace .glassmorphism button[type=submit] {background:#08735f;color:white!important;box-shadow:none}
+@media(max-width:1050px) {
+ .rail {width:205px}
+ .launch>div {width:75%}
+ .desk {padding:24px}
+}
+@media(max-width:850px) {
+ .workspace {flex-direction:column}
+ .rail {width:100%;border:0;border-bottom:1px solid var(--line)}
+ .rail header {padding:12px 20px}
+ .rail header button {display:grid;padding:9px;color:var(--ink)}
+ .rail-body {display:none}
+ .rail-body.expanded {display:flex;position:absolute;inset:67px 0 auto;max-height:calc(100dvh - 67px);z-index:45;background:var(--panel);box-shadow:0 22px 32px #0002}
+ .rail nav {margin-bottom:8px}
+}
+@media(max-width:620px) {
+ .desk {padding:16px}
+ .home {gap:24px}
+ .launch>div {padding:24px 18px 140px;width:100%}
+ .launch:after {inset:auto 0 0;height:138px;background-position:center 64%;mask-image:linear-gradient(transparent,#000 25%)}
+ .launch-actions {gap:7px}
+ .launch-actions button {font-size:13px;padding:12px 6px;justify-content:center;flex:1;gap:5px;white-space:nowrap}
+ .launch h1 {margin:8px 0 22px;font-size:30px}
+ .recent-title h2 {font-size:18px}
+ .recent-title button {font-size:12px;gap:3px}
+ .meeting-row {flex-wrap:wrap;padding:14px}
+ .meeting-row>div:first-child {width:100%;gap:10px}
+ .meeting-row>div:nth-child(2) {width:100%;justify-content:space-between}
+ .workspace .glassmorphism {padding:16px}
+ .workspace .glassmorphism .grid-cols-4 button {font-size:12px;padding-inline:2px}
+ .workspace .glassmorphism input {font-size:16px}
+}
+@media(prefers-reduced-motion:reduce) {
+ :is(.workspace,.entry) * {transition:none!important}
+}
+
+.workspace .glassmorphism input::placeholder {color:var(--soft)}
+.workspace .glassmorphism input:focus {border-color:var(--accent);box-shadow:0 0 0 2px var(--wash)}
+.workspace .meeting-row .relative>div.absolute {background:var(--panel);border-color:var(--line);width:190px}
+.workspace .meeting-row .relative>div.absolute button:not(.text-red-400) {color:var(--ink)}
+.entry-body button:has(.lucide-eye),.entry-body button:has(.lucide-eye-off) {bottom:16px}
+@media(max-width:360px) {
+ .launch-actions button svg {display:none}
+ .recent-title h2 {font-size:16px}
+}

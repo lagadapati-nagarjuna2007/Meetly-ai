@@ -4,6 +4,7 @@ import { MeetingProvider } from './context/MeetingContext'
 import { ToastProvider } from './components/Toast'
 import AppRoutes from './routes'
 import './App.css'
+import './Studio.css'
 
 function App() {
   return (

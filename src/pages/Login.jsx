@@ -75,62 +75,8 @@ export default function Login() {
       <div className="flex flex-col gap-5">
         {/* Title */}
         <div>
-          <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">Welcome Back 👋</h1>
-          <p className="text-[11px] text-gray-500 font-semibold">Sign in to continue to your account</p>
-        </div>
-
-        {/* Login Form */}
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
-          {/* Email Address */}
-          <Input
-            label="Email Address"
-            type="email"
-            icon={Mail}
-            placeholder="Enter your email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-          />
-
-          {/* Password */}
-          <div className="relative">
-            <Input
-              label="Password"
-              type={showPassword ? 'text' : 'password'}
-              icon={Lock}
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3.5 bottom-3.5 text-gray-500 hover:text-white cursor-pointer transition-colors duration-200"
-            >
-              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
-          </div>
-
-          {/* Forgot Password Link */}
-          <div className="flex justify-end pr-0.5">
-            <Link to="/forgot-password" className="text-[11px] font-bold text-[#8b5cf6] hover:text-[#a78bfa] transition-colors duration-200">
-              Forgot Password?
-            </Link>
-          </div>
-
-          {error && <p className="text-[10px] text-red-500 pl-0.5 mt-0.5">{error}</p>}
-
-          {/* Sign In Button */}
-          <Button type="submit" disabled={isLoading} className="w-full py-3 shadow-lg shadow-purple-900/10 text-xs font-bold gap-2">
-            <span>Sign In</span>
-            <ArrowRight size={14} />
-          </Button>
-        </form>
-
-        {/* Divider */}
-        <div className="flex items-center gap-2.5 my-0.5">
-          <div className="h-px bg-white/5 flex-1" />
-          <span className="text-[9px] text-gray-600 font-bold uppercase tracking-wider select-none">or continue with</span>
-          <div className="h-px bg-white/5 flex-1" />
+          <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">Welcome back</h1>
+          <p className="text-[11px] text-gray-500 font-semibold">Sign in to your Meetly workspace.</p>
         </div>
 
         {/* Continue with Google */}
@@ -161,6 +107,61 @@ export default function Login() {
           <span>{isGoogleLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
         </button>
 
+        {/* Divider */}
+        <div className="flex items-center gap-2.5 my-0.5">
+          <div className="h-px bg-white/5 flex-1" />
+          <span className="text-[9px] text-gray-600 font-bold uppercase tracking-wider select-none">or sign in with email</span>
+          <div className="h-px bg-white/5 flex-1" />
+        </div>
+
+        {/* Login Form */}
+        <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+          {/* Email Address */}
+          <Input
+            label="Email Address"
+            type="email"
+            icon={Mail}
+            placeholder="Enter your email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+
+          {/* Password */}
+          <div className="relative">
+            <Input
+              label="Password"
+              type={showPassword ? 'text' : 'password'}
+              icon={Lock}
+              placeholder="Enter your password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              aria-label="Toggle password visibility"
+              onClick={() => setShowPassword(!showPassword)}
+              className="absolute right-3.5 bottom-3.5 text-gray-500 hover:text-white cursor-pointer transition-colors duration-200"
+            >
+              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
+
+          {/* Forgot Password Link */}
+          <div className="flex justify-end pr-0.5">
+            <Link to="/forgot-password" className="text-[11px] font-bold text-[#8b5cf6] hover:text-[#a78bfa] transition-colors duration-200">
+              Forgot Password?
+            </Link>
+          </div>
+
+          {error && <p className="text-[10px] text-red-500 pl-0.5 mt-0.5">{error}</p>}
+
+          {/* Sign In Button */}
+          <Button type="submit" disabled={isLoading} className="w-full py-3 shadow-lg shadow-purple-900/10 text-xs font-bold gap-2">
+            <span>Sign In</span>
+            <ArrowRight size={14} />
+          </Button>
+        </form>
+
         {/* Register link */}
         <div className="text-center text-[11px] text-gray-500 font-semibold select-none">
           <span>Don't have an account? </span>
@@ -170,16 +171,6 @@ export default function Login() {
         </div>
       </div>
 
-      {/* Padding spacing buffer */}
-      <div className="pt-2 md:pt-4" />
-
-      {/* Footer secure lock */}
-      <div className="flex items-center justify-center gap-2 text-[10px] text-gray-600 font-semibold select-none border-t border-white/3 pt-3">
-        <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24">
-          <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z" />
-        </svg>
-        <span>Your data is secure and encrypted</span>
-      </div>
     </div>
   )
 }

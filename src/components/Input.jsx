@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 export default function Input({
   label,
   icon: Icon,
@@ -5,10 +7,12 @@ export default function Input({
   className = '',
   ...props
 }) {
+  const generatedId = useId()
+  const id = props.id ?? generatedId
   return (
     <div className="w-full flex flex-col gap-1.5 text-left">
       {label && (
-        <label className="text-xs font-semibold text-gray-300 pl-0.5">
+        <label htmlFor={id} className="text-xs font-semibold text-gray-300 pl-0.5">
           {label}
         </label>
       )}
@@ -18,7 +22,7 @@ export default function Input({
             <Icon size={16} className="opacity-80" />
           </div>
         )}
-        <input
+        <input id={id}
           className={`w-full bg-[#0a0b12]/50 border border-white/5 rounded-xl px-4 py-3 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-[#7c3aed] focus:ring-1 focus:ring-[#7c3aed] transition-all duration-200 ${Icon ? 'pl-11' : ''} ${error ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : ''} ${className}`}
           {...props}
         />

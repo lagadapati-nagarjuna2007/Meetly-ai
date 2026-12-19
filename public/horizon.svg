@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMin slice" viewBox="0 0 800 650" fill="none">
+<defs>
+ <linearGradient id="air" x2="0" y2="1"><stop stop-color="#cde8df"/><stop offset=".55" stop-color="#fae8bb"/></linearGradient>
+ <path id="pine" d="M0 0l-9 34 5-2-12 29 8-3-14 33 17-5-1 16H6L5 86l17 5L8 58l8 3L4 32l5 2Z"/>
+ <g id="grove"><use href="#pine" x="8" y="27"/><use href="#pine" x="37"/><use href="#pine" x="70" y="40"/><use href="#pine" x="96" y="14"/></g>
+</defs>
+<path fill="url(#air)" d="M0 0H800V650H0Z"/>
+<circle cx="536" cy="313" r="119" fill="#ff9865"/>
+<path stroke="#fff4d9" stroke-width="6" stroke-linecap="round" d="M606 239h128m-183 14h104M36 174h131m-41-16h79"/>
+<path fill="#92bdb2" d="M0 246l100 37 82-22 65 26 40-6 101 43 88-19 40 7 138-49 40 4 106-36v419H0Z"/>
+<path fill="#5c9f95" d="M800 258Q669 270 573 336T303 394L0 349v301h800Z"/>
+<path fill="#347a74" d="M0 269q135 5 241 69t237 57v255H0Z"/>
+<path fill="#ffedc5" d="M0 394h800v256H0Z"/>
+<path fill="#9ccdc0" d="M0 406h800v244H0Z"/>
+<path stroke="#ffedc5" stroke-width="4" stroke-linecap="round" d="M441 414h146m-85 11h105m-169 11h114m-66 15h35m-75 20h111m-69 19h39m-83 25h72"/>
+<g fill="#1d605d"><path d="M800 319Q682 390 505 399l295 28Z"/><use href="#grove" transform="translate(709 298) scale(.8)"/><use href="#grove" transform="translate(645 349) scale(.37)"/></g>
+<g fill="#104a49"><path d="M0 342q87 50 187 60t188 52L0 499Z"/><use href="#grove" transform="translate(159 356) scale(.61)"/><use href="#grove" transform="translate(23 261) scale(1.5)"/></g>
+<g fill="#093839"><path d="M800 407Q611 529 451 545T0 636v14h800Z"/><use href="#grove" transform="translate(536 456) scale(.8)"/><use href="#grove" transform="translate(649 319) scale(1.65)"/><use href="#grove" transform="translate(398 518) scale(.43)"/></g>
+<g fill="#062f32"><path d="M0 452q187 44 276 113t310 85H0Z"/><use href="#grove" transform="translate(-11 269) scale(2.5)"/><use href="#grove" transform="translate(208 464) scale(1.16)"/></g>
+<style>#landscape:target {display:none}</style>
+<g id="landscape">
+<path d="M-5 233C206 303 374 73 265 88S264 295 554 111" stroke="#104a49" stroke-width="3" stroke-dasharray="8 10" stroke-linecap="round"/>
+<path d="M508 77L681 29 590 159 567 105Z" fill="#fffdf1" stroke="#103e3d" stroke-width="4" stroke-linejoin="round"/>
+<path d="M567 105L681 29 581 124 552 148Z" fill="#134948"/>
+</g>
+</svg>
