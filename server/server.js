@@ -383,7 +383,7 @@ const performHostTransfer = async (roomName, originalHostId, disconnectedActiveH
 /**
  * Extracts and verifies a participant's JWT from Socket.IO handshake or event payload.
  */
-const extractSocketAuthUser = (socket, explicitToken = null) => {
+export const extractSocketAuthUser = (socket, explicitToken = null) => {
   let token = explicitToken || socket?.handshake?.auth?.token || null
 
   if (!token && socket?.handshake?.headers?.authorization) {
@@ -420,6 +420,14 @@ const extractSocketAuthUser = (socket, explicitToken = null) => {
   }
 }
 
+export const resolveVerifiedSocketUserId = (socket, explicitToken = null) => {
+  const authResult = extractSocketAuthUser(socket, explicitToken)
+  if (!authResult.authenticated || !authResult.userId) {
+    return null
+  }
+  return authResult.userId
+}
+
 /**
  * Reauthenticates a socket participant, checks meeting active state and membership,
  * and restores their authorized in-memory chat history.
@@ -427,12 +435,12 @@ const extractSocketAuthUser = (socket, explicitToken = null) => {
 const verifySocketMeetingParticipant = async (
   socket,
   roomName,
-  claimedUserId = null,
+  _ignoredClaimedUserId = null,
   explicitToken = null,
   recipientId = null
 ) => {
-  const authResult = extractSocketAuthUser(socket, explicitToken)
-  const effectiveUserId = authResult.userId || claimedUserId || null
+  // Strictly derive identity from a verified Meetly JWT — NEVER trust client-supplied userId.
+  const effectiveUserId = resolveVerifiedSocketUserId(socket, explicitToken)
 
   if (!roomName) {
     return {
@@ -529,10 +537,16 @@ if (io) {
   socket.on('join_room', (data, callback) => {
     // Support both legacy string and new object payload { roomName, userId, token }
     const roomName = typeof data === 'string' ? data : data?.roomName
-    const claimedUserId = typeof data === 'object' ? data?.userId : null
     const explicitToken = typeof data === 'object' ? data?.token : null
-    const authUser = extractSocketAuthUser(socket, explicitToken)
-    const joinedUserId = authUser.userId || claimedUserId || null
+    // Strictly derive identity from verified JWT — reject impersonated/unauthenticated joins.
+    const joinedUserId = resolveVerifiedSocketUserId(socket, explicitToken)
+
+    if (!joinedUserId) {
+      if (typeof callback === 'function') {
+        callback({ success: false, error: 'Authentication required. Please sign in.' })
+      }
+      return
+    }
 
     if (!roomName) {
       if (typeof callback === 'function') callback({ success: false, error: 'Room name is required.' })
@@ -726,14 +740,13 @@ if (io) {
   const handleChatSync = async (data, callback) => {
     try {
       const roomName = data?.roomName || currentRoom
-      const claimedUserId = data?.userId || currentUserId
       const explicitToken = data?.token || null
       const recipientId = data?.recipientId || null
 
       const verified = await verifySocketMeetingParticipant(
         socket,
         roomName,
-        claimedUserId,
+        null,
         explicitToken,
         recipientId
       )
@@ -986,8 +999,7 @@ if (io) {
         return
       }
 
-      const claimedUserId = currentUserId || data.userId
-      const verified = await verifySocketMeetingParticipant(socket, roomName, claimedUserId, token)
+      const verified = await verifySocketMeetingParticipant(socket, roomName, null, token)
 
       if (verified.ended) {
         socket.emit('chat:cleared')
