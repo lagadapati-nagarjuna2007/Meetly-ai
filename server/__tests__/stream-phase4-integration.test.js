@@ -110,11 +110,11 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.ok(cfg.grants.host.includes('update-call-permissions'))
     assert.ok(cfg.grants.host.includes('end-call'))
 
-    // Attendees start receive-only
-    assert.deepEqual(cfg.grants.attendee, ['join-call', 'read-call'])
-    assert.equal(cfg.grants.attendee.includes('send-audio'), false)
-    assert.equal(cfg.grants.attendee.includes('send-video'), false)
-    assert.equal(cfg.grants.attendee.includes('screenshare'), false)
+    // Attendees start receive-only (Stream built-in call_member role)
+    assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call'])
+    assert.equal(cfg.grants.call_member.includes('send-audio'), false)
+    assert.equal(cfg.grants.call_member.includes('send-video'), false)
+    assert.equal(cfg.grants.call_member.includes('screenshare'), false)
     assert.equal(cfg.settings.audio.mic_default_on, false)
     assert.equal(cfg.settings.video.camera_default_on, false)
   })
@@ -141,7 +141,7 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
       })
     })
     assert.equal(attendeeAuth.authorized, true)
-    assert.equal(attendeeAuth.role, 'attendee')
+    assert.equal(attendeeAuth.role, 'call_member')
     assert.equal(attendeeAuth.canCreateCall, false)
     assert.deepEqual(attendeeAuth.capabilities, STREAM_ATTENDEE_BASE_CAPABILITIES)
 
@@ -254,12 +254,12 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
       attendeeRes
     )
     assert.equal(attendeeRes.statusCode, 200)
-    assert.equal(attendeeRes.body.role, 'attendee')
+    assert.equal(attendeeRes.body.role, 'call_member')
     assert.equal(attendeeRes.body.isHost, false)
     assert.equal(attendeeRes.body.canCreateCall, false)
     assert.equal(attendeeRes.body.tokenType, 'user')
     assert.equal(getOrCreateCalls, 0, 'Attendee must NEVER trigger getOrCreate')
-    assert.deepEqual(memberOps, [{ update_members: [{ user_id: 'user-uuid-0002', role: 'attendee' }] }])
+    assert.deepEqual(memberOps, [{ update_members: [{ user_id: 'user-uuid-0002', role: 'call_member' }] }])
     assert.ok(!JSON.stringify(attendeeRes.body).includes(TEST_SECRET))
 
     const decoded = jwt.verify(attendeeRes.body.token, TEST_SECRET)

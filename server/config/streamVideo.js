@@ -29,7 +29,7 @@ export const STREAM_HOST_MODERATION_CAPABILITIES = [
   'mute-users',
   'kick-user',
   'end-call',
-  'block-users'
+  'block-user'
 ]
 
 export const STREAM_HOST_CAPABILITIES = [
@@ -67,9 +67,8 @@ export const getMeetlyCallTypeConfig = () => ({
   grants: {
     host: [...STREAM_HOST_CAPABILITIES],
     admin: [...STREAM_HOST_CAPABILITIES],
-    // Member-only access policy: only explicitly added call members/attendees may join.
+    // Member-only access policy: only explicitly added call members may join.
     call_member: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
-    attendee: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
     // Ordinary users, guests, and anonymous users cannot bypass waiting-room admission.
     user: [],
     guest: [],
@@ -84,7 +83,11 @@ export const getMeetlyCallTypeConfig = () => ({
     video: {
       camera_default_on: false,
       enabled: true,
-      access_request_enabled: true
+      access_request_enabled: true,
+      target_resolution: {
+        width: 1280,
+        height: 720
+      }
     },
     screensharing: {
       enabled: true,
@@ -160,11 +163,11 @@ export const getStreamClient = (options = {}) => {
     configOverrides.apiKey !== undefined || configOverrides.apiSecret !== undefined
 
   if (hasOverrides) {
-    return new StreamClient(apiKey, apiSecret)
+    return new StreamClient(apiKey, apiSecret, { timeout: 10000 })
   }
 
   if (!cachedClient || cachedApiKey !== apiKey || cachedApiSecret !== apiSecret) {
-    cachedClient = new StreamClient(apiKey, apiSecret)
+    cachedClient = new StreamClient(apiKey, apiSecret, { timeout: 10000 })
     cachedApiKey = apiKey
     cachedApiSecret = apiSecret
   }
@@ -289,7 +292,7 @@ export const generateStreamUserToken = (userId, options = {}) => {
  */
 export const generateStreamCallToken = (
   userId,
-  { callId, callType = STREAM_CALL_TYPE, role = 'attendee', validityInSeconds = DEFAULT_TOKEN_VALIDITY_SECONDS, ...options } = {}
+  { callId, callType = STREAM_CALL_TYPE, role = 'call_member', validityInSeconds = DEFAULT_TOKEN_VALIDITY_SECONDS, ...options } = {}
 ) => {
   const normalizedUserId = normalizeStreamUserId(userId)
   if (typeof callId !== 'string' || !callId.trim()) {
@@ -463,7 +466,7 @@ export const authorizeStreamCallSession = async ({
     meeting,
     callId,
     callType: STREAM_CALL_TYPE,
-    role: isActiveHost ? 'host' : 'attendee',
+    role: isActiveHost ? 'host' : 'call_member',
     canCreateCall: isActiveHost,
     isHost: isActiveHost,
     isOriginalHost,
@@ -479,7 +482,7 @@ export const authorizeStreamCallSession = async ({
 export const addStreamCallMember = async ({
   callId,
   userId,
-  role = 'attendee',
+  role = 'call_member',
   callType = STREAM_CALL_TYPE,
   options = {}
 }) => {
@@ -537,7 +540,7 @@ export const transferStreamHostPermissions = async ({
   if (typeof call.updateCallMembers === 'function') {
     const updateMembers = [{ user_id: newHostId, role: 'host' }]
     if (previousHostId && String(previousHostId).toLowerCase() !== String(newHostId).toLowerCase()) {
-      updateMembers.push({ user_id: previousHostId, role: 'attendee' })
+      updateMembers.push({ user_id: previousHostId, role: 'call_member' })
     }
     await call.updateCallMembers({ update_members: updateMembers })
   }

@@ -38,9 +38,8 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     assert.deepEqual(cfg.grants.guest, [])
     assert.deepEqual(cfg.grants.anonymous, [])
 
-    // Explicitly added members/attendees can join receive-only
+    // Explicitly added call members can join receive-only
     assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call'])
-    assert.deepEqual(cfg.grants.attendee, ['join-call', 'read-call'])
 
     // Permission requests enabled for audio, video, and screensharing
     assert.equal(cfg.settings.audio.access_request_enabled, true)
@@ -60,10 +59,10 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
       }
     }
 
-    await addStreamCallMember({ callId: 'room-1', userId: 'u-admitted', role: 'attendee', options: { client } })
+    await addStreamCallMember({ callId: 'room-1', userId: 'u-admitted', role: 'call_member', options: { client } })
     await removeStreamCallMember({ callId: 'room-1', userId: 'u-admitted', options: { client } })
 
-    assert.deepEqual(ops[0], ['updateCallMembers', 'meetly_meeting', 'room-1', { update_members: [{ user_id: 'u-admitted', role: 'attendee' }] }])
+    assert.deepEqual(ops[0], ['updateCallMembers', 'meetly_meeting', 'room-1', { update_members: [{ user_id: 'u-admitted', role: 'call_member' }] }])
     assert.deepEqual(ops[1], ['updateCallMembers', 'meetly_meeting', 'room-1', { remove_members: ['u-admitted'] }])
 
     ops.length = 0
@@ -100,7 +99,7 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
       {
         update_members: [
           { user_id: 'host-new', role: 'host' },
-          { user_id: 'host-old', role: 'attendee' }
+          { user_id: 'host-old', role: 'call_member' }
         ]
       }
     ])
