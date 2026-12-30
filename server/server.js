@@ -10,6 +10,7 @@ import authRoutes from './routes/auth.js'
 import meetingRoutes from './routes/meetings.js'
 import aiChatRoutes from './routes/aiChat.routes.js'
 import recordingRoutes from './routes/recording.js'
+import streamRoutes from './routes/stream.js'
 import { supabase } from './config/supabase.js'
 import { startRetentionCleanup } from './controllers/meetingController.js'
 import { startRecordingRetentionCleanup } from './services/recordingRetention.js'
@@ -122,6 +123,7 @@ app.use('/api/meetings', aiChatRoutes)
 app.use('/api/meeting', aiChatRoutes)
 app.use('/api/recordings/:meetingId', recordingRoutes)
 app.use('/api/recordings', recordingRoutes)
+app.use('/api/stream', streamRoutes)
 
 // Server Health Check endpoint
 app.get('/health', (req, res) => {
