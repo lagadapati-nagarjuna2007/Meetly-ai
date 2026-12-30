@@ -38,6 +38,7 @@ import {
   toggleMuteAll
 } from '../controllers/securityController.js'
 import { authenticateToken } from '../middleware/auth.js'
+import { requireInternalSecret } from '../middleware/internalAuth.js'
 import recordingRoutes from './recording.js'
 import { getAttendedMeetingsWithRecordings } from '../controllers/recordingController.js'
 import { runRecordingRetentionCycle } from '../services/recordingRetention.js'
@@ -85,8 +86,8 @@ router.get('/', getRecentMeetings)
 router.get('/history', getMeetingHistory)
 router.get('/attended', getAttendedMeetingsWithRecordings)
 
-// Internal maintenance trigger for retention cleanup
-router.post('/internal/recording-cleanup', async (req, res) => {
+// Internal maintenance trigger for retention cleanup (requires server-only INTERNAL_API_SECRET)
+router.post('/internal/recording-cleanup', requireInternalSecret, async (req, res) => {
   try {
     const result = await runRecordingRetentionCycle()
     return res.status(200).json({ success: true, ...result })
