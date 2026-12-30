@@ -7,6 +7,7 @@ import {
 } from '@stream-io/video-react-sdk'
 import { AlertTriangle } from 'lucide-react'
 import MeetingRoomView from './MeetingRoomView'
+import { requestStreamCallSession } from '../../services/streamClient'
 import {
   STREAM_CALL_TYPE,
   getCameraErrorMessage,
@@ -729,14 +730,17 @@ export function StreamVideoInner({
 /**
  * StreamVideoAdapter
  *
- * Opt-in provider adapter for GetStream.io Video SDK.
- * Preserves the exact MeetingRoomView prop contract so Cloudflare RealtimeKit
- * and Stream Video can coexist during the controlled migration.
+ * Sole media provider adapter for GetStream.io Video SDK.
+ * Authorizes every call session through backend `POST /api/stream/session`
+ * before calling `call.join({ create: false })` on the client.
  */
 export default function StreamVideoAdapter(props) {
   const hookClient = useStreamVideoClient()
   const client = props.client || hookClient
-  const callId = resolveStreamCallId(props.meetingData)
+  const meetingIdentifier =
+    props.meetingData?.meeting_id ||
+    props.meetingData?.meeting_code ||
+    resolveStreamCallId(props.meetingData)
 
   const [call, setCall] = useState(props.call || null)
   const [joinError, setJoinError] = useState(null)
@@ -752,11 +756,12 @@ export default function StreamVideoAdapter(props) {
       return undefined
     }
 
-    if (!client || !callId) {
+    if (!client || !meetingIdentifier) {
       return undefined
     }
 
     let cancelled = false
+    const abortController = new AbortController()
     setJoinError(null)
 
     if (unmountTimerRef.current) {
@@ -764,13 +769,28 @@ export default function StreamVideoAdapter(props) {
       unmountTimerRef.current = null
     }
 
-    joinStreamCallSession({
-      client,
-      callId,
-      isHost: Boolean(props.isHost),
-      callType: props.callType || STREAM_CALL_TYPE
-    })
+    const authorizeAndJoin = async () => {
+      // 1. Authoritative backend session check:
+      //    - Active host: server creates/retrieves call with role='host'
+      //    - Admitted attendee: server verifies admission & enrolls role='call_member'
+      const session = await requestStreamCallSession({
+        meetingId: meetingIdentifier,
+        signal: abortController.signal
+      })
+
+      if (cancelled) return null
+
+      // 2. Client ALWAYS joins existing call with { create: false }
+      return await joinStreamCallSession({
+        client,
+        callId: session.callId,
+        callType: session.callType || props.callType || STREAM_CALL_TYPE
+      })
+    }
+
+    authorizeAndJoin()
       .then((joinedCall) => {
+        if (!joinedCall) return
         if (cancelled) {
           joinedCall.leave?.().catch(() => {})
           return
@@ -779,14 +799,15 @@ export default function StreamVideoAdapter(props) {
         setCall(joinedCall)
       })
       .catch((err) => {
-        if (!cancelled) {
-          console.error('[StreamVideoAdapter] Failed to join Stream call:', err?.message)
+        if (!cancelled && err?.name !== 'AbortError') {
+          console.error('[StreamVideoAdapter] Failed to authorize/join Stream call:', err?.code || err?.message)
           setJoinError(err)
         }
       })
 
     return () => {
       cancelled = true
+      abortController.abort()
       const activeCall = callRef.current
       if (!activeCall) return
 
@@ -804,7 +825,7 @@ export default function StreamVideoAdapter(props) {
         }
       }, 150)
     }
-  }, [client, callId, props.isHost, props.call, props.callType, props.isIntentionalLeaveRef, retryCount])
+  }, [client, meetingIdentifier, props.call, props.callType, props.isIntentionalLeaveRef, retryCount])
 
   if (joinError) {
     return (
@@ -841,7 +862,7 @@ export default function StreamVideoAdapter(props) {
     )
   }
 
-  if (!client || !callId || !call) {
+  if (!client || !meetingIdentifier || !call) {
     return (
       <div className="fixed inset-0 z-50 bg-[#04050b] flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="w-8 h-8 rounded-full border-2 border-white/10 border-t-purple-500 animate-spin mb-3" />

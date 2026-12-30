@@ -12,13 +12,32 @@ import { formatDuration, calculateAttendancePercentage } from '../utils/duration
 import {
   isStreamConfigured,
   deriveStreamCallId,
-  moderateStreamParticipant
+  addStreamCallMember,
+  getStreamClient,
+  moderateStreamParticipant,
+  STREAM_CALL_TYPE
 } from '../config/streamVideo.js'
+
+const defaultCreateHostCall = async ({ callId, hostUserId }) => {
+  const client = getStreamClient()
+  const call = client.video.call(STREAM_CALL_TYPE, callId)
+  if (typeof call.getOrCreate === 'function') {
+    await call.getOrCreate({
+      data: {
+        created_by_id: hostUserId,
+        members: [{ user_id: hostUserId, role: 'host' }]
+      }
+    })
+  }
+  return { synced: true, callId }
+}
 
 // Pluggable Stream meeting service reference for dependency injection / testing
 let streamMeetingService = {
   isConfigured: isStreamConfigured,
   deriveCallId: deriveStreamCallId,
+  createHostCall: defaultCreateHostCall,
+  addMember: addStreamCallMember,
   moderateParticipant: moderateStreamParticipant
 }
 
@@ -30,6 +49,8 @@ export const resetStreamMeetingService = () => {
   streamMeetingService = {
     isConfigured: isStreamConfigured,
     deriveCallId: deriveStreamCallId,
+    createHostCall: defaultCreateHostCall,
+    addMember: addStreamCallMember,
     moderateParticipant: moderateStreamParticipant
   }
 }
@@ -363,6 +384,19 @@ export const createMeeting = async (req, res) => {
       console.error('[Create Error] Participant insertion failed, triggering rollback:', partErr)
       await supabase.from('meetings').delete().eq('meeting_id', createdMeetingId)
       throw partErr
+    }
+
+    // Provision Stream Video call server-side for the host (non-blocking; POST /api/stream/session also ensures idempotently)
+    if (streamMeetingService.isConfigured()) {
+      const streamCallId = streamMeetingService.deriveCallId(meeting)
+      if (streamCallId && typeof streamMeetingService.createHostCall === 'function') {
+        try {
+          await streamMeetingService.createHostCall({ callId: streamCallId, hostUserId: req.user.id })
+          console.log(`[Stream Video] Provisioned call ${streamCallId} for host ${req.user.id}`)
+        } catch (streamCreateErr) {
+          console.warn(`[Stream Video] Call provisioning warning for ${streamCallId}:`, streamCreateErr?.code || streamCreateErr?.message)
+        }
+      }
     }
 
     // Structured Audit Logging

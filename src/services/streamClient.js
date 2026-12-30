@@ -11,6 +11,7 @@
 import { getAuthHeaders } from '../utils/authHeaders.js'
 
 const STREAM_TOKEN_ENDPOINT = '/api/stream/token'
+const STREAM_SESSION_ENDPOINT = '/api/stream/session'
 
 /**
  * Structured error class for Stream frontend client operations.
@@ -149,6 +150,101 @@ export const fetchStreamCredentials = async ({
   }
 
   return { apiKey, userId, token }
+}
+
+/**
+ * Requests an authorized, meeting-scoped Stream call session from POST /api/stream/session.
+ * The backend authoritatively verifies JWT, meeting status, waiting-room admission,
+ * device bans, and host role — creating the call (for active host) or enrolling the
+ * admitted attendee as `call_member`. Never sends client-supplied isHost, role, or userId.
+ *
+ * @param {Object} params
+ * @param {string} params.meetingId
+ * @param {string} [params.deviceFingerprint]
+ * @param {string} [params.apiBaseUrl]
+ * @param {Function} [params.fetchImpl]
+ * @param {Function} [params.getHeaders]
+ * @param {AbortSignal} [params.signal]
+ * @returns {Promise<{ apiKey: string, userId: string, callType: string, callId: string, token: string, role: string, canCreateCall: boolean, isHost: boolean, capabilities: string[] }>}
+ */
+export const requestStreamCallSession = async ({
+  meetingId,
+  deviceFingerprint = null,
+  apiBaseUrl,
+  fetchImpl = globalThis.fetch,
+  getHeaders = getAuthHeaders,
+  signal
+} = {}) => {
+  if (typeof meetingId !== 'string' || !meetingId.trim()) {
+    throw new StreamClientError('A valid meeting identifier is required.', {
+      code: 'STREAM_MEETING_ID_REQUIRED',
+      status: 400
+    })
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new StreamClientError('Fetch API is unavailable.', {
+      code: 'STREAM_NETWORK_ERROR'
+    })
+  }
+
+  const baseUrl = resolveApiBaseUrl(apiBaseUrl)
+  const url = `${baseUrl}${STREAM_SESSION_ENDPOINT}`
+  const body = { meetingId: meetingId.trim() }
+  if (typeof deviceFingerprint === 'string' && deviceFingerprint.trim()) {
+    body.deviceFingerprint = deviceFingerprint.trim()
+  }
+
+  let response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: getHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(body),
+      signal
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err
+    throw new StreamClientError('Unable to reach the Stream session authorization endpoint.', {
+      code: 'STREAM_NETWORK_ERROR'
+    })
+  }
+
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok) {
+    throw createHttpStreamError(response.status, payload?.message)
+  }
+
+  const apiKey = typeof payload?.apiKey === 'string' ? payload.apiKey.trim() : ''
+  const userId = typeof payload?.userId === 'string' ? payload.userId.trim() : ''
+  const callType = typeof payload?.callType === 'string' ? payload.callType.trim() : ''
+  const callId = typeof payload?.callId === 'string' ? payload.callId.trim() : ''
+  const token = typeof payload?.token === 'string' ? payload.token.trim() : ''
+
+  if (!apiKey || !userId || !callType || !callId || !token) {
+    throw new StreamClientError('Invalid Stream session response returned by server.', {
+      code: 'STREAM_INVALID_RESPONSE',
+      status: response.status
+    })
+  }
+
+  return {
+    apiKey,
+    userId,
+    callType,
+    callId,
+    token,
+    role: payload?.role || 'call_member',
+    canCreateCall: Boolean(payload?.canCreateCall),
+    isHost: Boolean(payload?.isHost),
+    capabilities: Array.isArray(payload?.capabilities) ? payload.capabilities : []
+  }
 }
 
 /**

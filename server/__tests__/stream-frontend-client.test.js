@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import {
   StreamClientError,
   fetchStreamCredentials,
+  requestStreamCallSession,
   createStreamTokenProvider,
   createStreamClientManager
 } from '../../src/services/streamClient.js'
@@ -292,5 +293,38 @@ describe('Meetly AI — Phase 2: Stream Video Frontend Client Tests', () => {
       providerSrc.includes('status.client ? <StreamVideo client={status.client}>{children}</StreamVideo> : children'),
       'Provider must render children directly when Stream client is unavailable'
     )
+  })
+
+  it('10. requestStreamCallSession sends only meetingId (never isHost/role/userId) and validates response', async () => {
+    let capturedUrl = null
+    let capturedBody = null
+    const session = await requestStreamCallSession({
+      meetingId: 'mtg-123',
+      deviceFingerprint: 'fp-abc',
+      apiBaseUrl: 'http://localhost:5000',
+      fetchImpl: async (url, opts) => {
+        capturedUrl = url
+        capturedBody = JSON.parse(opts.body)
+        return makeJsonResponse(200, {
+          apiKey: 'k1',
+          userId: 'u1',
+          callType: 'meetly_meeting',
+          callId: 'room-1',
+          token: 'tok-1',
+          role: 'call_member',
+          canCreateCall: false,
+          isHost: false,
+          capabilities: ['join-call', 'read-call']
+        })
+      },
+      getHeaders: () => ({ 'Content-Type': 'application/json', Authorization: 'Bearer jwt' })
+    })
+
+    assert.equal(capturedUrl, 'http://localhost:5000/api/stream/session')
+    assert.deepEqual(capturedBody, { meetingId: 'mtg-123', deviceFingerprint: 'fp-abc' })
+    assert.equal(session.callType, 'meetly_meeting')
+    assert.equal(session.callId, 'room-1')
+    assert.equal(session.role, 'call_member')
+    assert.equal(session.canCreateCall, false)
   })
 })

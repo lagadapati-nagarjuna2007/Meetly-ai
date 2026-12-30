@@ -62,7 +62,7 @@ describe('Meetly AI — Phase 3: Stream Video Adapter & Virtual Camera Suite', (
     assert.equal(resolveStreamCallId(null), null)
   })
 
-  it('2. Host creates/retrieves call while attendee only joins existing call', async () => {
+  it('2. Client always joins existing server-authorized call with { create: false }', async () => {
     const hostEvents = []
     const hostCall = {
       getOrCreate: async () => hostEvents.push('getOrCreate'),
@@ -75,10 +75,9 @@ describe('Meetly AI — Phase 3: Stream Video Adapter & Virtual Camera Suite', (
       }
     }
 
-    await joinStreamCallSession({ client: hostClient, callId: 'room-1', isHost: true })
+    await joinStreamCallSession({ client: hostClient, callId: 'room-1' })
     assert.deepEqual(hostEvents, [
       ['call', 'meetly_meeting', 'room-1'],
-      'getOrCreate',
       ['join', { create: false }]
     ])
 
@@ -94,7 +93,7 @@ describe('Meetly AI — Phase 3: Stream Video Adapter & Virtual Camera Suite', (
       }
     }
 
-    await joinStreamCallSession({ client: attendeeClient, callId: 'room-1', isHost: false })
+    await joinStreamCallSession({ client: attendeeClient, callId: 'room-1' })
     assert.deepEqual(attendeeEvents, [
       ['call', 'meetly_meeting', 'room-1'],
       ['join', { create: false }]

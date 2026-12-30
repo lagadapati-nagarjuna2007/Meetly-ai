@@ -532,23 +532,24 @@ export async function registerStreamVirtualCamera({
 }
 
 /**
- * Creates/retrieves (for host) or joins (for attendee) a Stream Video call.
+ * Joins an existing server-authorized Stream Video call.
  *
  * Security rule:
- * - Only hosts (`isHost === true`) may create a call via `getOrCreate()` / `join({ create: true })`.
- * - Regular attendees call `join({ create: false })` so they cannot create arbitrary calls.
+ * - Call creation (`getOrCreate`) and member enrollment (`updateCallMembers`)
+ *   are performed exclusively on the backend by `POST /api/stream/session`
+ *   (and `meetingController.createMeeting`).
+ * - The browser ALWAYS joins with `call.join({ create: false })` so neither
+ *   hosts nor attendees can create arbitrary calls from the client.
  *
  * @param {Object} params
  * @param {Object} params.client - Authenticated StreamVideoClient
- * @param {string} params.callId - Stable call ID derived from Meetly meeting record
- * @param {boolean} [params.isHost=false]
- * @param {string} [params.callType='default']
+ * @param {string} params.callId - Stable call ID returned by backend session authorization
+ * @param {string} [params.callType='meetly_meeting']
  * @returns {Promise<Object>} Stream Call instance
  */
 export async function joinStreamCallSession({
   client,
   callId,
-  isHost = false,
   callType = STREAM_CALL_TYPE
 } = {}) {
   if (!client || typeof client.call !== 'function') {
@@ -559,17 +560,7 @@ export async function joinStreamCallSession({
   }
 
   const call = client.call(callType, callId.trim())
-
-  if (isHost) {
-    if (typeof call.getOrCreate === 'function') {
-      await call.getOrCreate()
-    }
-    await call.join({ create: false })
-  } else {
-    // Attendees must never create new meetings by submitting an arbitrary ID
-    await call.join({ create: false })
-  }
-
+  await call.join({ create: false })
   return call
 }
 
