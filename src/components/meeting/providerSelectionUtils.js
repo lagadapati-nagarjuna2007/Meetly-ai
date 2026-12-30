@@ -1,21 +1,30 @@
 /**
  * Meetly AI — Provider Selection Utilities
- * Pure decision and validation functions for Cloudflare RealtimeKit meeting room coordination.
- * Cloudflare RealtimeKit is the sole supported meeting provider.
+ * Pure decision and validation functions for controlled migration between
+ * Cloudflare RealtimeKit (default) and GetStream.io Video SDK (opt-in).
  */
 
 /**
- * Resolves the effective media provider ('cloudflare' | null).
- * Ensures that:
- * 1. Cloudflare RealtimeKit is selected when a valid cloudflareToken exists.
- * 2. Returns null if cloudflareToken is missing or empty.
+ * Resolves the effective media provider ('stream' | 'cloudflare' | null).
+ *
+ * Rules:
+ * 1. Stream is selected ONLY when explicitly opted in (`activeProvider === 'stream'`
+ *    or `streamEnabled === true`) AND Stream is not explicitly unavailable.
+ * 2. Otherwise Cloudflare RealtimeKit remains the default fallback when `cloudflareToken` exists.
+ * 3. Returns null when neither provider has usable credentials.
  */
 export function resolveEffectiveProvider({
   activeProvider = null,
-  cloudflareToken = null
+  cloudflareToken = null,
+  streamEnabled = false,
+  streamConfigured = true
 } = {}) {
-  const hasCfToken = Boolean(typeof cloudflareToken === 'string' && cloudflareToken.trim())
+  const wantsStream = activeProvider === 'stream' || streamEnabled === true
+  if (wantsStream && streamConfigured !== false) {
+    return 'stream'
+  }
 
+  const hasCfToken = Boolean(typeof cloudflareToken === 'string' && cloudflareToken.trim())
   if (hasCfToken) {
     return 'cloudflare'
   }
@@ -25,20 +34,27 @@ export function resolveEffectiveProvider({
 
 /**
  * Determines mounting decision for the meeting provider.
- * Cloudflare RealtimeKit is the sole supported provider. LiveKit is permanently disabled.
+ * Ensures at most ONE provider ever mounts for a given meeting.
+ * LiveKit remains permanently disabled.
  */
 export function shouldMountProvider({
   effectiveProvider,
-  cloudflareToken
+  cloudflareToken,
+  streamEnabled = false,
+  streamConfigured = true
 } = {}) {
+  const wantsStream = effectiveProvider === 'stream' || streamEnabled === true
+  const mountStream = wantsStream && streamConfigured !== false
+
   const hasCfToken = Boolean(typeof cloudflareToken === 'string' && cloudflareToken.trim())
-  const mountCloudflare = (effectiveProvider === 'cloudflare' || !effectiveProvider) && hasCfToken
+  const mountCloudflare = !mountStream && (effectiveProvider === 'cloudflare' || !effectiveProvider) && hasCfToken
 
   return {
     mountCloudflare,
+    mountStream,
     mountLiveKit: false,
-    hasUsableCredentials: mountCloudflare,
-    selectedProvider: mountCloudflare ? 'cloudflare' : null
+    hasUsableCredentials: mountStream || mountCloudflare,
+    selectedProvider: mountStream ? 'stream' : (mountCloudflare ? 'cloudflare' : null)
   }
 }
 

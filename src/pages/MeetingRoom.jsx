@@ -39,6 +39,7 @@ import ParticipantVideoTile from '../components/ParticipantVideoTile'
 import ExpandedParticipantStage from '../components/ExpandedParticipantStage'
 import MeetingChat, { mergeAndSortMessages } from '../components/MeetingChat'
 import RealtimeKitAdapter from '../components/meeting/RealtimeKitAdapter'
+import StreamVideoAdapter from '../components/meeting/StreamVideoAdapter'
 import {
   resolveEffectiveProvider,
   shouldMountProvider
@@ -216,13 +217,17 @@ function MeetingRoomInner() {
   // Track session provider to prevent mid-call switching once established
   const sessionProviderRef = useRef(null)
 
-  // Resolve effective media provider (Cloudflare RealtimeKit is sole provider)
+  // Opt-in feature flag for controlled Stream Video migration (defaults to Cloudflare)
+  const isStreamFlagEnabled = import.meta.env?.VITE_MEETING_PROVIDER === 'stream'
+
+  // Resolve effective media provider (Cloudflare RealtimeKit remains default fallback)
   const effectiveProvider = useMemo(() => {
     return resolveEffectiveProvider({
       activeProvider,
-      cloudflareToken
+      cloudflareToken,
+      streamEnabled: isStreamFlagEnabled
     })
-  }, [activeProvider, cloudflareToken])
+  }, [activeProvider, cloudflareToken, isStreamFlagEnabled])
 
   useEffect(() => {
     if (effectiveProvider && !sessionProviderRef.current) {
@@ -1094,9 +1099,10 @@ function MeetingRoomInner() {
     )
   }
 
-  const { mountCloudflare, hasUsableCredentials } = shouldMountProvider({
+  const { mountCloudflare, mountStream, hasUsableCredentials } = shouldMountProvider({
     effectiveProvider,
-    cloudflareToken
+    cloudflareToken,
+    streamEnabled: isStreamFlagEnabled
   })
 
   // Recovery state if provider has no valid credentials
@@ -1185,7 +1191,16 @@ function MeetingRoomInner() {
     dbParticipants
   }
 
-  // ── Sole Media Provider: Cloudflare RealtimeKit ─────────────
+  // ── Opt-in Stream Video Provider (controlled migration) ─────
+  if (mountStream && !mountCloudflare) {
+    return (
+      <StreamVideoAdapter
+        {...sharedAdapterProps}
+      />
+    )
+  }
+
+  // ── Default / Fallback Media Provider: Cloudflare RealtimeKit ─────────────
   return (
     <RealtimeKitAdapter
       {...sharedAdapterProps}

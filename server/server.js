@@ -12,6 +12,7 @@ import aiChatRoutes from './routes/aiChat.routes.js'
 import recordingRoutes from './routes/recording.js'
 import streamRoutes from './routes/stream.js'
 import { supabase } from './config/supabase.js'
+import { isStreamConfigured, deriveStreamCallId, transferStreamHostPermissions } from './config/streamVideo.js'
 import { startRetentionCleanup } from './controllers/meetingController.js'
 import { startRecordingRetentionCleanup } from './services/recordingRetention.js'
 import { initMeetingExpirationWorker } from './services/meetingExpiration.service.js'
@@ -342,6 +343,20 @@ const performHostTransfer = async (roomName, originalHostId, disconnectedActiveH
     }
 
     console.log(`[HostTransfer] active_host_id updated: ${disconnectedActiveHostId} → ${newActiveHostId} for meeting ${meeting.meeting_id}`)
+
+    // Step 5b: Sync Stream Video host permissions when Stream is configured (non-blocking)
+    if (isStreamConfigured()) {
+      const streamCallId = deriveStreamCallId(meeting)
+      if (streamCallId) {
+        transferStreamHostPermissions({
+          callId: streamCallId,
+          previousHostId: disconnectedActiveHostId,
+          newHostId: newActiveHostId
+        }).catch((streamErr) => {
+          console.warn('[HostTransfer] Stream permission sync warning:', streamErr?.code || streamErr?.message)
+        })
+      }
+    }
 
     // Step 6: Fetch name and emit events
     const { data: newHostUser } = await supabase

@@ -20,6 +20,13 @@ import {
   joinStreamCallSession,
   leaveStreamCallSession
 } from './streamVideoAdapterUtils'
+import {
+  STREAM_PERMISSIONS,
+  requestStreamPermissions,
+  approveStreamPermissionRequest,
+  revokeStreamPermissions,
+  createPermissionRequestStore
+} from './streamPermissionUtils'
 
 export {
   STREAM_CALL_TYPE,
@@ -96,6 +103,12 @@ export function StreamVideoInner({
   const [sharingActive, setSharingActive] = useState(false)
   const [camError, setCamError] = useState(null)
   const [camInitializing, setCamInitializing] = useState(false)
+  const [pendingPermissionRequests, setPendingPermissionRequests] = useState([])
+  const [pendingSelfRequest, setPendingSelfRequest] = useState(null)
+  const permissionStoreRef = useRef(null)
+  if (!permissionStoreRef.current) {
+    permissionStoreRef.current = createPermissionRequestStore()
+  }
 
   // Host role calculations (matches RealtimeKitAdapter)
   const originalHostId = meetingData?.host_id || meetingData?.hostId
@@ -208,6 +221,106 @@ export function StreamVideoInner({
       }
     }
   }, [call, getOrCreatePhysicalTrack, releasePhysicalCameraIfUnneeded])
+
+  // Subscribe to Stream permission requests (hosts approve/reject/revoke granularly)
+  useEffect(() => {
+    if (!call || typeof call.on !== 'function') return undefined
+
+    const handlePermissionRequest = (event) => {
+      const store = permissionStoreRef.current
+      if (!store) return
+      store.add(event)
+      if (isMountedRef.current) {
+        setPendingPermissionRequests(store.list())
+      }
+      if (isHost && event?.user?.name) {
+        const labels = (event.permissions || []).join(', ')
+        showToast?.(`${event.user.name} requested permission: ${labels}`, 'info')
+      }
+    }
+
+    const unsubscribe = call.on('call.permission_request', handlePermissionRequest)
+
+    return () => {
+      if (typeof unsubscribe === 'function') {
+        unsubscribe()
+      } else if (typeof call.off === 'function') {
+        call.off('call.permission_request', handlePermissionRequest)
+      }
+      permissionStoreRef.current?.clear()
+    }
+  }, [call, isHost, showToast])
+
+  // Attendee request-to-speak (mic only — never auto-requests camera or screen share)
+  const handleRequestSpeak = useCallback(async () => {
+    if (!call) return
+    try {
+      await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_AUDIO] })
+      if (isMountedRef.current) setPendingSelfRequest([STREAM_PERMISSIONS.SEND_AUDIO])
+      showToast?.('Requested permission to speak.', 'info')
+    } catch (err) {
+      showToast?.(err?.message || 'Failed to request microphone permission.', 'error')
+    }
+  }, [call, showToast])
+
+  // Attendee separate video permission request
+  const handleRequestVideo = useCallback(async () => {
+    if (!call) return
+    try {
+      await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_VIDEO] })
+      if (isMountedRef.current) setPendingSelfRequest([STREAM_PERMISSIONS.SEND_VIDEO])
+      showToast?.('Requested permission to turn on camera.', 'info')
+    } catch (err) {
+      showToast?.(err?.message || 'Failed to request camera permission.', 'error')
+    }
+  }, [call, showToast])
+
+  const handleCancelPermissionRequest = useCallback(() => {
+    setPendingSelfRequest(null)
+    showToast?.('Permission request cleared.', 'info')
+  }, [showToast])
+
+  // Host approves ONLY the permissions actually requested
+  const handleApprovePermission = useCallback(async (targetUserId, requestedPermissions) => {
+    if (!call || !isHost) return
+    try {
+      await approveStreamPermissionRequest({
+        call,
+        userId: targetUserId,
+        permissions: requestedPermissions
+      })
+      permissionStoreRef.current?.remove(targetUserId)
+      if (isMountedRef.current) {
+        setPendingPermissionRequests(permissionStoreRef.current.list())
+      }
+      showToast?.('Permission request approved.', 'success')
+    } catch (err) {
+      showToast?.(err?.message || 'Failed to approve permission request.', 'error')
+    }
+  }, [call, isHost, showToast])
+
+  const handleRejectPermission = useCallback((targetUserId) => {
+    if (!isHost) return
+    permissionStoreRef.current?.remove(targetUserId)
+    if (isMountedRef.current) {
+      setPendingPermissionRequests(permissionStoreRef.current.list())
+    }
+    showToast?.('Permission request rejected.', 'info')
+  }, [isHost, showToast])
+
+  const handleRevokePermission = useCallback(async (targetUserId, permissionsToRevoke) => {
+    if (!call || !isHost) return
+    try {
+      await revokeStreamPermissions({
+        call,
+        userId: targetUserId,
+        permissions: permissionsToRevoke
+      })
+      showToast?.('Participant permission revoked.', 'info')
+    } catch (err) {
+      showToast?.(err?.message || 'Failed to revoke permission.', 'error')
+    }
+  }, [call, isHost, showToast])
 
   // Activate meeting once Stream call reports joined
   useEffect(() => {

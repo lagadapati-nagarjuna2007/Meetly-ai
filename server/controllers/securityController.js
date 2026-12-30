@@ -9,6 +9,11 @@ import {
   endCloudflareMeeting,
   refreshCloudflareParticipantToken
 } from '../config/cloudflareRealtime.js'
+import {
+  isStreamConfigured,
+  deriveStreamCallId,
+  moderateStreamParticipant
+} from '../config/streamVideo.js'
 
 // RealtimeKit participant preset
 export const getCloudflareParticipantPreset = () =>
@@ -85,6 +90,39 @@ export const resetCloudflareService = () => {
     removeParticipant: removeCloudflareParticipant,
     endMeeting: endCloudflareMeeting,
     refreshParticipantToken: refreshCloudflareParticipantToken
+  }
+}
+
+let streamModerationService = {
+  isConfigured: isStreamConfigured,
+  deriveCallId: deriveStreamCallId,
+  moderateParticipant: moderateStreamParticipant
+}
+
+export const setStreamModerationService = (service) => {
+  streamModerationService = { ...streamModerationService, ...service }
+}
+
+export const resetStreamModerationService = () => {
+  streamModerationService = {
+    isConfigured: isStreamConfigured,
+    deriveCallId: deriveStreamCallId,
+    moderateParticipant: moderateStreamParticipant
+  }
+}
+
+const syncStreamModeration = async (meeting, action, targetUserId = null) => {
+  if (!meeting || !streamModerationService.isConfigured()) return
+  const callId = streamModerationService.deriveCallId(meeting)
+  if (!callId) return
+  try {
+    await streamModerationService.moderateParticipant({
+      callId,
+      action,
+      targetUserId
+    })
+  } catch (err) {
+    console.warn(`[Security] Stream ${action} sync warning:`, err?.code || err?.message)
   }
 }
 
@@ -709,6 +747,11 @@ export const banDevice = async (req, res) => {
       }
     }
 
+    // 2.5. Block participant in Stream Video call if configured (non-blocking)
+    if (userId) {
+      await syncStreamModeration(meeting, 'block', userId)
+    }
+
     // 3. Emit Socket.IO events (Post-Commit) and invalidate cached socket authorization
     const io = req.app.get('io')
     if (io) {
@@ -885,6 +928,11 @@ export const removeParticipant = async (req, res) => {
       }
     }
 
+    // 2.5. Kick participant from Stream Video call if configured (non-blocking)
+    if (userId) {
+      await syncStreamModeration(meeting, 'kick', userId)
+    }
+
     // 3. Emit Socket.IO event (Post-Commit) and invalidate cached socket authorization
     const io = req.app.get('io')
     if (io) {
@@ -982,6 +1030,11 @@ export const muteParticipant = async (req, res) => {
       console.log(`[Security Socket] Emitted 'host_mute_toggle' (mute=${!!mute}) to room ${roomName} for ${participantIdentity}`)
     }
 
+    // 2.5. Enforce server-side Stream mute when muting a participant
+    if (mute && participantIdentity) {
+      await syncStreamModeration(meeting, 'mute', participantIdentity)
+    }
+
     // 3. Structured audit log
     logAudit({
       action: mute ? 'Host Muted Participant' : 'Host Unmuted Participant',
@@ -1065,6 +1118,11 @@ export const toggleMuteAll = async (req, res) => {
         muteAllEnabled: isMuteAll
       })
       console.log(`[Security Socket] Emitted 'meeting_mute_all_changed' (${isMuteAll}) to room ${roomName}`)
+    }
+
+    // 3.5. Enforce server-side Stream mute-all when enabled
+    if (isMuteAll) {
+      await syncStreamModeration(meeting, 'mute-all')
     }
 
     // 4. Audit log

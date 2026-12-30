@@ -2,10 +2,13 @@
  * GetStream.io Video SDK Backend Configuration & Service
  *
  * Provides server-side Stream client initialization, environment validation,
- * user upsert, and secure user token generation using `@stream-io/node-sdk`.
+ * user upsert, call-type/role configuration, meeting-scoped authorization,
+ * host-transfer permission sync, moderation helpers, and secure token generation
+ * using `@stream-io/node-sdk`.
  *
  * Official GetStream Video API Documentation:
  * https://getstream.io/video/docs/api/
+ * https://getstream.io/video/docs/api/call-types/permissions/
  */
 
 import dotenv from 'dotenv'
@@ -19,18 +22,72 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') })
 
 const DEFAULT_TOKEN_VALIDITY_SECONDS = 60 * 60 // 1 hour
 
-// Cached default client keyed by apiKey + secret fingerprint (never stores/logs secret)
+export const STREAM_CALL_TYPE = 'meetly_meeting'
+
+export const STREAM_HOST_MODERATION_CAPABILITIES = [
+  'update-call-permissions',
+  'mute-users',
+  'kick-user',
+  'end-call',
+  'block-users'
+]
+
+export const STREAM_HOST_CAPABILITIES = [
+  'join-call',
+  'read-call',
+  'send-audio',
+  'send-video',
+  'screenshare',
+  ...STREAM_HOST_MODERATION_CAPABILITIES
+]
+
+export const STREAM_ATTENDEE_BASE_CAPABILITIES = [
+  'join-call',
+  'read-call'
+]
+
+export const STREAM_ATTENDEE_REQUESTABLE_CAPABILITIES = [
+  'send-audio',
+  'send-video',
+  'screenshare'
+]
+
+// Cached default client keyed by apiKey + secret (never logs secrets)
 let cachedClient = null
 let cachedApiKey = null
 let cachedApiSecret = null
 
 /**
+ * Returns the declarative Stream call-type definition for `meetly_meeting`.
+ * Hosts receive full publish + moderation capabilities.
+ * Attendees join receive-only and must request audio/video/screenshare permissions.
+ */
+export const getMeetlyCallTypeConfig = () => ({
+  name: STREAM_CALL_TYPE,
+  grants: {
+    host: [...STREAM_HOST_CAPABILITIES],
+    admin: [...STREAM_HOST_CAPABILITIES],
+    user: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
+    attendee: [...STREAM_ATTENDEE_BASE_CAPABILITIES]
+  },
+  settings: {
+    audio: {
+      mic_default_on: false,
+      default_device: 'speaker'
+    },
+    video: {
+      camera_default_on: false,
+      enabled: true
+    },
+    screensharing: {
+      enabled: true
+    }
+  }
+})
+
+/**
  * Validates and retrieves required GetStream.io Video credentials.
- * Throws a descriptive Error if any required variable is missing.
  * Never includes credential values in error messages.
- *
- * @param {Object} [overrides] - Optional overrides for dependency injection / testing
- * @returns {{ apiKey: string, apiSecret: string }}
  */
 export const getStreamConfig = (overrides = {}) => {
   const apiKey =
@@ -61,10 +118,6 @@ export const getStreamConfig = (overrides = {}) => {
 
 /**
  * Safe check to verify whether required Stream Video credentials are configured.
- * Does not throw.
- *
- * @param {Object} [overrides]
- * @returns {boolean}
  */
 export const isStreamConfigured = (overrides = {}) => {
   try {
@@ -86,13 +139,6 @@ export const resetStreamClientCache = () => {
 
 /**
  * Returns a configured StreamClient instance.
- * Reuses a cached instance for the default environment configuration and
- * recreates it automatically if credentials change.
- *
- * @param {Object} [options]
- * @param {Object} [options.configOverrides] - Optional credential overrides
- * @param {Function} [options.clientFactory] - Optional factory (apiKey, apiSecret) => client for testing
- * @returns {StreamClient}
  */
 export const getStreamClient = (options = {}) => {
   const { configOverrides = {}, clientFactory = null } = options
@@ -120,9 +166,6 @@ export const getStreamClient = (options = {}) => {
 
 /**
  * Validates that a Stream user ID is a non-empty string.
- *
- * @param {unknown} userId
- * @returns {string} trimmed user ID
  */
 export const normalizeStreamUserId = (userId) => {
   if (typeof userId !== 'string' || !userId.trim()) {
@@ -135,16 +178,24 @@ export const normalizeStreamUserId = (userId) => {
 }
 
 /**
+ * Derives a stable, Stream-safe call ID from a Meetly meeting record.
+ * Matches frontend `resolveStreamCallId` priority: room_name -> meeting_code -> meeting_id.
+ */
+export const deriveStreamCallId = (meeting) => {
+  if (!meeting || typeof meeting !== 'object') return null
+  const candidate = meeting.room_name || meeting.meeting_code || meeting.meeting_id || null
+  if (typeof candidate !== 'string' || !candidate.trim()) return null
+  const sanitized = candidate
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64)
+  return sanitized || null
+}
+
+/**
  * Registers or updates a user in GetStream.io using `client.upsertUsers`.
- *
- * @param {Object} user
- * @param {string} user.id - Stable Meetly/Supabase user ID
- * @param {string} [user.name] - Display name
- * @param {string} [user.image] - Optional avatar URL
- * @param {string} [user.role] - Optional Stream role
- * @param {Object} [user.custom] - Optional custom metadata
- * @param {Object} [options] - Optional configOverrides / client / clientFactory
- * @returns {Promise<Object>}
  */
 export const upsertStreamUser = async (user, options = {}) => {
   const id = normalizeStreamUserId(user?.id)
@@ -176,16 +227,24 @@ export const upsertStreamUser = async (user, options = {}) => {
 }
 
 /**
+ * Ensures the `meetly_meeting` call type exists in Stream.
+ */
+export const ensureMeetlyCallType = async (options = {}) => {
+  const client = options.client || getStreamClient(options)
+  const config = getMeetlyCallTypeConfig()
+
+  try {
+    await client.video.getCallType({ name: STREAM_CALL_TYPE })
+    return { created: false, name: STREAM_CALL_TYPE }
+  } catch {
+    await client.video.createCallType(config)
+    return { created: true, name: STREAM_CALL_TYPE }
+  }
+}
+
+/**
  * Generates a short-lived Stream user authentication token.
  * Never logs the token or API secret.
- *
- * @param {string} userId - Verified Meetly/Supabase user ID
- * @param {Object} [options]
- * @param {number} [options.validityInSeconds=3600] - Token lifetime in seconds
- * @param {Object} [options.configOverrides] - Optional credential overrides
- * @param {Object} [options.client] - Optional injected StreamClient instance
- * @param {Function} [options.clientFactory] - Optional injected factory
- * @returns {string} Signed Stream user JWT token
  */
 export const generateStreamUserToken = (userId, options = {}) => {
   const normalizedUserId = normalizeStreamUserId(userId)
@@ -214,5 +273,273 @@ export const generateStreamUserToken = (userId, options = {}) => {
     wrapped.code = err?.code || 'STREAM_TOKEN_ERROR'
     wrapped.status = 500
     throw wrapped
+  }
+}
+
+/**
+ * Generates a call-scoped Stream token bound strictly to one meeting CID.
+ */
+export const generateStreamCallToken = (
+  userId,
+  { callId, callType = STREAM_CALL_TYPE, role = 'attendee', validityInSeconds = DEFAULT_TOKEN_VALIDITY_SECONDS, ...options } = {}
+) => {
+  const normalizedUserId = normalizeStreamUserId(userId)
+  if (typeof callId !== 'string' || !callId.trim()) {
+    const err = new Error('Stream Video error: A valid callId is required.')
+    err.code = 'INVALID_CALL_ID'
+    err.status = 400
+    throw err
+  }
+
+  const cid = `${callType}:${callId.trim()}`
+  const client = options.client || getStreamClient(options)
+
+  try {
+    return client.generateCallToken({
+      user_id: normalizedUserId,
+      role,
+      call_cids: [cid],
+      validity_in_seconds: Math.floor(validityInSeconds)
+    })
+  } catch (err) {
+    const wrapped = new Error('Stream Video error: Failed to generate call token.')
+    wrapped.code = err?.code || 'STREAM_TOKEN_ERROR'
+    wrapped.status = 500
+    throw wrapped
+  }
+}
+
+const isUuid = (val) =>
+  typeof val === 'string' &&
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(val.trim())
+
+/**
+ * Backend-authoritative meeting authorization for Stream Video sessions.
+ *
+ * Verifies:
+ * - Meeting exists, is not deleted/ended, and is not locked.
+ * - Host roles strictly from Supabase (`host_id`, `assigned_host_id`, `active_host_id`).
+ * - Removed/banned status and waiting-room admission for ordinary attendees.
+ * - Never trusts client-supplied `isHost` or `role` values.
+ */
+export const authorizeStreamCallSession = async ({
+  userId,
+  meetingIdOrCode,
+  supabaseClient,
+  deviceFingerprint = null
+}) => {
+  const normalizedUserId = normalizeStreamUserId(userId)
+  const cleanId = typeof meetingIdOrCode === 'string' ? meetingIdOrCode.trim() : ''
+
+  if (!cleanId) {
+    return {
+      authorized: false,
+      status: 400,
+      code: 'MEETING_ID_REQUIRED',
+      message: 'Meeting identifier is required.'
+    }
+  }
+
+  const query = isUuid(cleanId)
+    ? supabaseClient.from('meetings').select('*').eq('meeting_id', cleanId)
+    : supabaseClient.from('meetings').select('*').eq('meeting_code', cleanId.toUpperCase())
+
+  const { data: meeting, error: meetingErr } = await query.maybeSingle()
+
+  if (meetingErr) {
+    return {
+      authorized: false,
+      status: 500,
+      code: 'DB_ERROR',
+      message: 'Failed to verify meeting record.'
+    }
+  }
+
+  if (!meeting) {
+    return {
+      authorized: false,
+      status: 404,
+      code: 'MEETING_NOT_FOUND',
+      message: 'Meeting not found.'
+    }
+  }
+
+  if (meeting.is_deleted || meeting.meeting_status === 'Ended') {
+    return {
+      authorized: false,
+      status: 410,
+      code: 'MEETING_ENDED',
+      message: 'This meeting has ended.'
+    }
+  }
+
+  const uidLower = normalizedUserId.toLowerCase()
+  const originalHostLower = String(meeting.host_id || '').trim().toLowerCase()
+  const assignedHostLower = String(meeting.assigned_host_id || '').trim().toLowerCase()
+  const activeHostLower = meeting.active_host_id
+    ? String(meeting.active_host_id).trim().toLowerCase()
+    : originalHostLower
+
+  const isOriginalHost = Boolean(originalHostLower) && uidLower === originalHostLower
+  const isAssignedHost = Boolean(assignedHostLower) && uidLower === assignedHostLower
+  const isActiveHost = Boolean(activeHostLower) && uidLower === activeHostLower
+
+  if (meeting.meeting_status === 'Locked' && !isActiveHost) {
+    return {
+      authorized: false,
+      status: 403,
+      code: 'MEETING_LOCKED',
+      message: 'This meeting is locked by the host.'
+    }
+  }
+
+  // Enforce device bans for non-host users
+  if (!isActiveHost && deviceFingerprint && meeting.meeting_code) {
+    const { data: banRow } = await supabaseClient
+      .from('meeting_device_bans')
+      .select('id')
+      .eq('meeting_code', meeting.meeting_code)
+      .eq('device_fingerprint', deviceFingerprint)
+      .maybeSingle()
+
+    if (banRow) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'DEVICE_BANNED',
+        message: 'This device has been blocked by the meeting host.'
+      }
+    }
+  }
+
+  if (!isActiveHost) {
+    const { data: participant } = await supabaseClient
+      .from('participants')
+      .select('participant_id, participant_status, device_fingerprint')
+      .eq('meeting_id', meeting.meeting_id)
+      .eq('user_id', normalizedUserId)
+      .maybeSingle()
+
+    if (participant?.participant_status === 'removed') {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'PARTICIPANT_REMOVED',
+        message: 'You have been removed from this meeting.'
+      }
+    }
+
+    const admittedStatuses = ['joined', 'active', 'disconnected']
+    if (!participant || !admittedStatuses.includes(participant.participant_status)) {
+      return {
+        authorized: false,
+        status: 403,
+        code: 'MEETING_ADMISSION_REQUIRED',
+        message: 'Waiting-room admission is required before joining this meeting.'
+      }
+    }
+  }
+
+  const callId = deriveStreamCallId(meeting)
+  if (!callId) {
+    return {
+      authorized: false,
+      status: 500,
+      code: 'INVALID_CALL_ID',
+      message: 'Unable to derive a stable Stream call ID for this meeting.'
+    }
+  }
+
+  return {
+    authorized: true,
+    meeting,
+    callId,
+    callType: STREAM_CALL_TYPE,
+    role: isActiveHost ? 'host' : 'attendee',
+    canCreateCall: isActiveHost,
+    isHost: isActiveHost,
+    isOriginalHost,
+    isAssignedHost,
+    isActiveHost,
+    capabilities: isActiveHost ? [...STREAM_HOST_CAPABILITIES] : [...STREAM_ATTENDEE_BASE_CAPABILITIES]
+  }
+}
+
+/**
+ * Synchronizes Stream call permissions during host transfer so there are never
+ * two simultaneous active hosts holding moderation authority.
+ */
+export const transferStreamHostPermissions = async ({
+  callId,
+  previousHostId,
+  newHostId,
+  callType = STREAM_CALL_TYPE,
+  options = {}
+}) => {
+  if (!callId || !newHostId) {
+    return { synced: false, reason: 'MISSING_PARAMS' }
+  }
+
+  const client = options.client || getStreamClient(options)
+  const call = client.video.call(callType, callId)
+
+  await call.updateUserPermissions({
+    user_id: newHostId,
+    grant_permissions: [...STREAM_HOST_CAPABILITIES]
+  })
+
+  if (previousHostId && String(previousHostId).toLowerCase() !== String(newHostId).toLowerCase()) {
+    await call.updateUserPermissions({
+      user_id: previousHostId,
+      revoke_permissions: [...STREAM_HOST_MODERATION_CAPABILITIES]
+    })
+  }
+
+  return {
+    synced: true,
+    callId,
+    newHostId,
+    previousHostId: previousHostId || null
+  }
+}
+
+/**
+ * Executes server-side Stream moderation actions aligned with Meetly's security controls.
+ */
+export const moderateStreamParticipant = async ({
+  callId,
+  action,
+  targetUserId = null,
+  callType = STREAM_CALL_TYPE,
+  options = {}
+}) => {
+  if (!callId) {
+    return { synced: false, reason: 'MISSING_CALL_ID' }
+  }
+
+  const client = options.client || getStreamClient(options)
+  const call = client.video.call(callType, callId)
+
+  switch (action) {
+    case 'kick':
+      if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      await call.kickUser({ user_id: targetUserId })
+      return { synced: true, action }
+    case 'block':
+      if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      await call.blockUser({ user_id: targetUserId })
+      return { synced: true, action }
+    case 'mute':
+      if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      await call.muteUsers({ user_ids: [targetUserId], audio: true })
+      return { synced: true, action }
+    case 'mute-all':
+      await call.muteUsers({ mute_all_users: true, audio: true })
+      return { synced: true, action }
+    case 'end':
+      await call.end()
+      return { synced: true, action }
+    default:
+      return { synced: false, reason: 'UNKNOWN_ACTION' }
   }
 }
