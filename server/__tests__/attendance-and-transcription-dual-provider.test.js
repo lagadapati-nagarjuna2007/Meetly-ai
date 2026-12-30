@@ -8,7 +8,7 @@ import {
 import { getMeetingTranscriptText } from '../controllers/aiChat.controller.js'
 import { supabase } from '../config/supabase.js'
 import { calculateAttendancePercentage, formatDuration, mergeIntervals } from '../utils/durationHelper.js'
-import { mapRealtimeKitConnectionState } from '../../src/components/meeting/realtimeKitAdapterUtils.js'
+import { mapStreamCallingState } from '../../src/components/meeting/streamVideoAdapterUtils.js'
 
 describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite', () => {
   const HOST_ID = '00000000-0000-4000-8000-000000000001'
@@ -591,30 +591,15 @@ describe('Meetly AI — Attendance & Meeting Transcription Dual-Provider Suite',
   // TASK 3: PROVIDER NORMALIZATION & RECORDING INDEPENDENCE
   // ═══════════════════════════════════════════════════════════════════════════
 
-  it('11. Cloudflare RealtimeKit roomJoined/joined states normalize to connected for attendance & transcript triggers', () => {
-    // Cloudflare RealtimeKit roomState is 'joined' and roomJoined is true
-    const cfConnectedState = mapRealtimeKitConnectionState({
-      roomJoined: true,
-      roomState: 'joined',
-      isReconnecting: false
-    })
-    assert.equal(cfConnectedState, 'connected')
+  it('11. Stream Video calling states normalize to connected/connecting/reconnecting for attendance & transcript triggers', () => {
+    const streamConnectedState = mapStreamCallingState('joined')
+    assert.equal(streamConnectedState, 'connected')
 
-    // Initial connecting state
-    const cfConnectingState = mapRealtimeKitConnectionState({
-      roomJoined: false,
-      roomState: 'init',
-      isReconnecting: false
-    })
-    assert.equal(cfConnectingState, 'connecting')
+    const streamConnectingState = mapStreamCallingState('joining')
+    assert.equal(streamConnectingState, 'connecting')
 
-    // Reconnecting state
-    const cfReconnectingState = mapRealtimeKitConnectionState({
-      roomJoined: true,
-      roomState: 'joined',
-      isReconnecting: true
-    })
-    assert.equal(cfReconnectingState, 'reconnecting')
+    const streamReconnectingState = mapStreamCallingState('reconnecting')
+    assert.equal(streamReconnectingState, 'reconnecting')
   })
 
   it('12. Attendance and transcription work completely independently of screen recording and B2', async () => {

@@ -13,14 +13,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '../..')
 
 describe('Meetly AI — StreamPermissionControls Mount & Lifecycle Verification', () => {
-  it('1. Mounts StreamPermissionControls ONLY inside StreamVideoAdapter, never in Cloudflare or MeetingRoomView', () => {
+  it('1. Mounts StreamPermissionControls ONLY inside StreamVideoAdapter, and RealtimeKitAdapter is removed', () => {
     const streamAdapter = fs.readFileSync(
       path.join(repoRoot, 'src/components/meeting/StreamVideoAdapter.jsx'),
       'utf8'
     )
-    const cfAdapter = fs.readFileSync(
-      path.join(repoRoot, 'src/components/meeting/RealtimeKitAdapter.jsx'),
-      'utf8'
+    const cfAdapterExists = fs.existsSync(
+      path.join(repoRoot, 'src/components/meeting/RealtimeKitAdapter.jsx')
     )
     const meetingView = fs.readFileSync(
       path.join(repoRoot, 'src/components/meeting/MeetingRoomView.jsx'),
@@ -28,7 +27,7 @@ describe('Meetly AI — StreamPermissionControls Mount & Lifecycle Verification'
     )
 
     assert.ok(streamAdapter.includes('<StreamPermissionControls'))
-    assert.equal(cfAdapter.includes('StreamPermissionControls'), false)
+    assert.equal(cfAdapterExists, false)
     assert.equal(meetingView.includes('StreamPermissionControls'), false)
   })
 

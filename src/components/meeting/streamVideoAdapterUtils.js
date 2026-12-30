@@ -6,8 +6,36 @@
  * normalization logic can be unit-tested directly in Node.js.
  */
 
-export const STREAM_CALL_TYPE = 'default'
+export const STREAM_CALL_TYPE = 'meetly_meeting'
 export const STREAM_SEND_VIDEO_CAPABILITY = 'send-video'
+
+/**
+ * Converts camera/getUserMedia errors into user-friendly messages.
+ */
+export function getCameraErrorMessage(err) {
+  const name = err?.name || ''
+  const message = err?.message || ''
+
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Camera permission denied. Please allow camera access in your browser settings.'
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No camera found. Please connect a camera and try again.'
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Camera is in use by another application. Please close it and try again.'
+  }
+  if (name === 'OverconstrainedError') {
+    return 'Camera does not support the requested settings. Try a different camera.'
+  }
+  if (name === 'AbortError') {
+    return 'Camera initialization was interrupted. Please try again.'
+  }
+  if (message.toLowerCase().includes('could not start video source')) {
+    return 'Camera is in use by another application. Please close it and try again.'
+  }
+  return `Camera error: ${message || name || 'Unknown error'}`
+}
 
 /**
  * Derives a stable, Stream-safe call ID from a Meetly AI meeting record.

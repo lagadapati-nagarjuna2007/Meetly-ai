@@ -38,7 +38,6 @@ import RecordingControlPopover from '../components/RecordingControlPopover'
 import ParticipantVideoTile from '../components/ParticipantVideoTile'
 import ExpandedParticipantStage from '../components/ExpandedParticipantStage'
 import MeetingChat, { mergeAndSortMessages } from '../components/MeetingChat'
-import RealtimeKitAdapter from '../components/meeting/RealtimeKitAdapter'
 import StreamVideoAdapter from '../components/meeting/StreamVideoAdapter'
 import {
   resolveEffectiveProvider,
@@ -114,7 +113,7 @@ const isUuid = (val) => {
 /**
  * Robust participant user_id resolver.
  * Priority:
- *  1. p.customParticipantId (RealtimeKit Meetly user UUID)
+ *  1. p.customParticipantId (Meetly user UUID)
  *  2. p.metadata JSON (contains { userId, role })
  *  3. p.identity (if already a valid UUID)
  *  4. p.userId (if property directly exists and is a UUID)
@@ -199,12 +198,6 @@ function MeetingRoomInner() {
     leaveMeeting,
     lockMeeting,
     activateMeeting,
-    cloudflareToken,
-    cloudflareMeetingId,
-    cloudflareParticipantId,
-    setCloudflareToken,
-    setCloudflareMeetingId,
-    setCloudflareParticipantId,
     activeProvider,
     setActiveProvider,
     clearCredentials,
@@ -214,20 +207,10 @@ function MeetingRoomInner() {
   const { showToast } = useToast()
   const navigate = useNavigate()
 
-  // Track session provider to prevent mid-call switching once established
-  const sessionProviderRef = useRef(null)
+  // Track session provider (Stream Video SDK is the sole provider)
+  const sessionProviderRef = useRef('stream')
 
-  // Opt-in feature flag for controlled Stream Video migration (defaults to Cloudflare)
-  const isStreamFlagEnabled = import.meta.env?.VITE_MEETING_PROVIDER === 'stream'
-
-  // Resolve effective media provider (Cloudflare RealtimeKit remains default fallback)
-  const effectiveProvider = useMemo(() => {
-    return resolveEffectiveProvider({
-      activeProvider,
-      cloudflareToken,
-      streamEnabled: isStreamFlagEnabled
-    })
-  }, [activeProvider, cloudflareToken, isStreamFlagEnabled])
+  const effectiveProvider = useMemo(() => resolveEffectiveProvider(), [])
 
   useEffect(() => {
     if (effectiveProvider && !sessionProviderRef.current) {
@@ -337,7 +320,7 @@ function MeetingRoomInner() {
     }
   }, [meetingData, isHost, fetchWaitingRequests])
 
-  console.log('[MeetingRoom Render] id:', id, 'isLoading:', isLoading, 'hasMeetingData:', !!meetingData, 'effectiveProvider:', effectiveProvider, 'hasCloudflareToken:', !!cloudflareToken, 'roomError:', roomError)
+  console.log('[MeetingRoom Render] id:', id, 'isLoading:', isLoading, 'hasMeetingData:', !!meetingData, 'effectiveProvider:', effectiveProvider, 'roomError:', roomError)
 
   // 1. Fetch meeting metadata on mount and verify login session
   useEffect(() => {
@@ -397,22 +380,17 @@ function MeetingRoomInner() {
     }
   }, [isHost])
 
-  // 2. Auto-join meeting room if Token is missing (e.g. on F5 Refresh)
+  // 2. Auto-join meeting room (e.g. on F5 Refresh)
   useEffect(() => {
-    const hasValidCredentials = Boolean(
-      (effectiveProvider === 'cloudflare' && cloudflareToken) ||
-      cloudflareToken
-    )
-
-    console.log('[MeetingRoom useEffect 2] ensureToken check. meetingData:', !!meetingData, 'hasValidCredentials:', hasValidCredentials, 'attempted:', joinAttemptedRef.current, 'attendanceConsent:', attendanceConsent)
+    console.log('[MeetingRoom useEffect 2] ensureSession check. meetingData:', !!meetingData, 'attempted:', joinAttemptedRef.current, 'attendanceConsent:', attendanceConsent)
 
     let timeoutId = null
-    const ensureToken = async () => {
+    const ensureSession = async () => {
       if (isIntentionalLeaveRef.current) {
         console.log('[MeetingRoom useEffect 2] Intentional leave in progress, skipping auto-join.')
         return
       }
-      if (meetingData && !hasValidCredentials && !joinAttemptedRef.current) {
+      if (meetingData && !joinAttemptedRef.current) {
         // If AI Attendance is enabled, wait until consent is resolved before joining
         if (meetingData.enable_ai_attendance && attendanceConsent === null) {
           console.log('[MeetingRoom useEffect 2] AI Attendance is enabled, waiting for user consent.')
@@ -425,11 +403,9 @@ function MeetingRoomInner() {
 
         // Set a 15 second safety timeout to prevent infinite loading
         timeoutId = setTimeout(() => {
-          if (!cloudflareToken) {
-            console.error('[MeetingRoom useEffect 2] Connection timeout reached (15s)')
-            setRoomError('Connection to meeting room timed out. Please check your credentials or network.')
-            setIsLoading(false)
-          }
+          console.error('[MeetingRoom useEffect 2] Connection timeout reached (15s)')
+          setRoomError('Connection to meeting room timed out. Please check your credentials or network.')
+          setIsLoading(false)
         }, 15000)
 
         try {
@@ -456,7 +432,7 @@ function MeetingRoomInner() {
         } catch (err) {
           console.error('[MeetingRoom useEffect 2] Session recovery/join failed:', err)
           joinAttemptedRef.current = false
-          const msg = err.message || 'Access token could not be fetched.'
+          const msg = err.message || 'Unable to join meeting session.'
           setRoomError(msg)
           showToast(msg, 'error')
         } finally {
@@ -466,12 +442,12 @@ function MeetingRoomInner() {
       }
     }
 
-    ensureToken()
+    ensureSession()
 
     return () => {
       if (timeoutId) clearTimeout(timeoutId)
     }
-  }, [meetingData, cloudflareToken, effectiveProvider, joinMeeting, showToast, attendanceConsent, isWaitingForApproval])
+  }, [meetingData, effectiveProvider, joinMeeting, showToast, attendanceConsent, isWaitingForApproval])
 
 
 
@@ -669,12 +645,7 @@ function MeetingRoomInner() {
       })
 
       socket.current.on('participant_accepted', (payload) => {
-        const {
-          userId,
-          cloudflareToken: incomingCfToken,
-          cloudflareMeetingId: incomingCfMeetingId,
-          cloudflareParticipantId: incomingCfPartId
-        } = payload || {}
+        const { userId } = payload || {}
 
         const currentUserId = user?.id || userIdRef.current
         console.log('[Security Socket] participant_accepted received for user:', userId, 'current user:', currentUserId)
@@ -694,22 +665,9 @@ function MeetingRoomInner() {
           return
         }
 
-        // 3. Determine provider credentials and validate
-        const hasCf = Boolean(typeof incomingCfToken === 'string' && incomingCfToken.trim())
-
-        if (hasCf) {
-          // Cloudflare RealtimeKit credentials received
-          setCloudflareToken(incomingCfToken.trim())
-          if (incomingCfMeetingId) setCloudflareMeetingId(incomingCfMeetingId)
-          if (incomingCfPartId && setCloudflareParticipantId) setCloudflareParticipantId(incomingCfPartId)
-          if (setActiveProvider) setActiveProvider('cloudflare')
-
-          showToast('Admitted to meeting by host!', 'success')
-          // Set isWaitingForApproval to false only after valid Cloudflare credentials are received
-          setIsWaitingForApproval(false)
-        } else {
-          console.warn('[Security Socket] participant_accepted event received without usable Cloudflare credentials')
-        }
+        if (setActiveProvider) setActiveProvider('stream')
+        showToast('Admitted to meeting by host!', 'success')
+        setIsWaitingForApproval(false)
       })
 
       socket.current.on('participant_rejected', ({ userId }) => {
@@ -916,7 +874,7 @@ function MeetingRoomInner() {
     }
   }, [meetingData?.room_name])
 
-  // Re-sync room presence and chat history once user.id, socketReady, or cloudflareToken is ready
+  // Re-sync room presence and chat history once user.id or socketReady is ready
   useEffect(() => {
     if (!socket.current || !meetingData?.room_name || !user?.id) return
     const syncKey = `${meetingData.room_name}:${user.id}:${socket.current.id || 'pending'}`
@@ -950,7 +908,7 @@ function MeetingRoomInner() {
         }
       }
     )
-  }, [meetingData?.room_name, user?.id, cloudflareToken, socketReady])
+  }, [meetingData?.room_name, user?.id, socketReady])
 
   // Error UI — differentiate "meeting ended" from other errors
   if (roomError) {
@@ -1099,10 +1057,8 @@ function MeetingRoomInner() {
     )
   }
 
-  const { mountCloudflare, mountStream, hasUsableCredentials } = shouldMountProvider({
-    effectiveProvider,
-    cloudflareToken,
-    streamEnabled: isStreamFlagEnabled
+  const { mountStream, hasUsableCredentials } = shouldMountProvider({
+    hasMeetingData: Boolean(meetingData)
   })
 
   // Recovery state if provider has no valid credentials
@@ -1116,7 +1072,7 @@ function MeetingRoomInner() {
             </div>
             <h2 className="text-base font-bold text-white">Missing Meeting Credentials</h2>
             <p className="text-xs text-gray-400 bg-black/40 border border-white/5 p-3 rounded-xl w-full text-center">
-              Unable to join media room: Cloudflare RealtimeKit credentials not found. Please try rejoining.
+              Unable to join media room: Stream Video session unavailable. Please try rejoining.
             </p>
             <div className="flex items-center gap-3 w-full mt-2">
               <button
@@ -1191,21 +1147,10 @@ function MeetingRoomInner() {
     dbParticipants
   }
 
-  // ── Opt-in Stream Video Provider (controlled migration) ─────
-  if (mountStream && !mountCloudflare) {
-    return (
-      <StreamVideoAdapter
-        {...sharedAdapterProps}
-      />
-    )
-  }
-
-  // ── Default / Fallback Media Provider: Cloudflare RealtimeKit ─────────────
+  // ── Sole Media Provider: GetStream.io Video SDK ─────────────
   return (
-    <RealtimeKitAdapter
+    <StreamVideoAdapter
       {...sharedAdapterProps}
-      cloudflareToken={cloudflareToken}
-      cloudflareMeetingId={cloudflareMeetingId}
     />
   )
 }

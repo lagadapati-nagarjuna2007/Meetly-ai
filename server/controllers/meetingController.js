@@ -10,48 +10,16 @@ import { isMuteAllEnabled } from './securityController.js'
 import * as b2Service from '../services/b2Service.js'
 import { formatDuration, calculateAttendancePercentage } from '../utils/durationHelper.js'
 import {
-  isCloudflareConfigured,
-  createCloudflareMeeting,
-  addCloudflareParticipant,
-  removeCloudflareParticipant,
-  endCloudflareMeeting,
-  refreshCloudflareParticipantToken
-} from '../config/cloudflareRealtime.js'
-
-// RealtimeKit presets (configured via environment or sensible defaults)
-const getCloudflareHostPreset = () => process.env.CLOUDFLARE_REALTIME_HOST_PRESET || 'meetly-host'
-const getCloudflareParticipantPreset = () => process.env.CLOUDFLARE_REALTIME_PARTICIPANT_PRESET || 'meetly-participant'
+  isStreamConfigured,
+  deriveStreamCallId,
+  moderateStreamParticipant
+} from '../config/streamVideo.js'
 
 // In-flight meeting creation tracking to prevent duplicate creation on concurrent double-clicks / retries
 const inFlightMeetingCreations = new Set()
 
 // In-flight transcript chunk deduplication keyed by `${meetingId}:${clientChunkId}`
 const inFlightTranscriptChunks = new Map()
-
-// Pluggable Cloudflare service reference allowing test dependency injection
-let cloudflareService = {
-  isConfigured: isCloudflareConfigured,
-  createMeeting: createCloudflareMeeting,
-  addParticipant: addCloudflareParticipant,
-  removeParticipant: removeCloudflareParticipant,
-  endMeeting: endCloudflareMeeting,
-  refreshToken: refreshCloudflareParticipantToken
-}
-
-export const setCloudflareService = (service) => {
-  cloudflareService = { ...cloudflareService, ...service }
-}
-
-export const resetCloudflareService = () => {
-  cloudflareService = {
-    isConfigured: isCloudflareConfigured,
-    createMeeting: createCloudflareMeeting,
-    addParticipant: addCloudflareParticipant,
-    removeParticipant: removeCloudflareParticipant,
-    endMeeting: endCloudflareMeeting,
-    refreshToken: refreshCloudflareParticipantToken
-  }
-}
 
 // Helper to detect schema cache or column-not-found errors during migrations
 const isColumnNotFoundError = (err, columnName) => {
@@ -267,8 +235,6 @@ const generateUniqueMeetingCode = async () => {
 // Atomic operation: Cleanup -> Validate -> Create Meeting (Waiting) -> Insert Host Participant -> Generate Token -> Return
 export const createMeeting = async (req, res) => {
   let createdMeetingId = null
-  let cfMeeting = null
-  let cfHostParticipant = null
 
   try {
     const { meetingTitle, meetingType, meetingPassword, enableAiAnalyzer, enableAiAttendance, durationMinutes } = req.body
@@ -323,37 +289,6 @@ export const createMeeting = async (req, res) => {
 
     const displayName = currentUserRecord?.full_name?.trim() || req.user.full_name || req.user.name || 'Anonymous'
 
-    // Step 3.5: Provision Cloudflare RealtimeKit meeting & enroll host (if configured)
-    if (cloudflareService.isConfigured()) {
-      try {
-        cfMeeting = await cloudflareService.createMeeting({
-          title: meetingTitle.trim()
-        })
-        console.log(`[Cloudflare RealtimeKit] Created meeting room ${cfMeeting.id}`)
-
-        cfHostParticipant = await cloudflareService.addParticipant(cfMeeting.id, {
-          name: displayName,
-          presetName: getCloudflareHostPreset(),
-          customParticipantId: req.user.id
-        })
-        console.log(`[Cloudflare RealtimeKit] Enrolled host participant ${cfHostParticipant.participantId}`)
-      } catch (cfErr) {
-        console.error('[Cloudflare RealtimeKit] Meeting/Host creation failed:', cfErr.message)
-        // Clean up orphaned Cloudflare meeting if addParticipant failed after createMeeting succeeded
-        if (cfMeeting?.id) {
-          try {
-            await cloudflareService.endMeeting(cfMeeting.id)
-          } catch (cfCleanupErr) {
-            console.warn('[Cloudflare RealtimeKit] Orphan cleanup warning:', cfCleanupErr.message)
-          }
-        }
-        return res.status(502).json({
-          success: false,
-          message: `Cloudflare RealtimeKit meeting creation failed: ${cfErr.message}`
-        })
-      }
-    }
-
     // Step 4: Insert meeting into DB with status 'Waiting' (Host created, waiting for connect)
     console.log(`[HOST CREATE DEBUG]\nhost_id: ${req.user.id}\nactive_host_id: ${req.user.id}`)
 
@@ -376,28 +311,11 @@ export const createMeeting = async (req, res) => {
       assigned_host_id: null
     }
 
-    if (cfMeeting?.id) {
-      meetingPayload.cloudflare_meeting_id = cfMeeting.id
-    }
-
     let { data: meeting, error: meetingErr } = await supabase
       .from('meetings')
       .insert([meetingPayload])
       .select()
       .single()
-
-    // Backward-compatible schema fallback: if cloudflare_meeting_id does not exist in DB yet
-    if (meetingErr && cfMeeting?.id && isColumnNotFoundError(meetingErr, 'cloudflare_meeting_id')) {
-      console.warn('[Schema Notice] Column "cloudflare_meeting_id" not in "meetings". Retrying insert without it.')
-      delete meetingPayload.cloudflare_meeting_id
-      const retryRes = await supabase
-        .from('meetings')
-        .insert([meetingPayload])
-        .select()
-        .single()
-      meeting = retryRes.data
-      meetingErr = retryRes.error
-    }
 
     if (meetingErr) {
       console.error('[Create Error] Failed to insert meeting into DB:', meetingErr)
@@ -418,36 +336,14 @@ export const createMeeting = async (req, res) => {
       joined_at: new Date().toISOString()
     }
 
-    if (cfHostParticipant?.participantId) {
-      hostPartPayload.cloudflare_participant_id = cfHostParticipant.participantId
-    }
-
     let { error: partErr } = await supabase
       .from('participants')
       .insert([hostPartPayload])
-
-    // Backward-compatible schema fallback: if cloudflare_participant_id does not exist in DB yet
-    if (partErr && cfHostParticipant?.participantId && isColumnNotFoundError(partErr, 'cloudflare_participant_id')) {
-      console.warn('[Schema Notice] Column "cloudflare_participant_id" not in "participants". Retrying insert without it.')
-      delete hostPartPayload.cloudflare_participant_id
-      const retryPart = await supabase
-        .from('participants')
-        .insert([hostPartPayload])
-      partErr = retryPart.error
-    }
 
     if (partErr) {
       console.error('[Create Error] Participant insertion failed, triggering rollback:', partErr)
       await supabase.from('meetings').delete().eq('meeting_id', createdMeetingId)
       throw partErr
-    }
-
-    // Step 6: Verify Cloudflare RealtimeKit configuration
-    if (!cloudflareService.isConfigured()) {
-      console.error('[Create Error] Cloudflare RealtimeKit is not configured')
-      await supabase.from('participants').delete().eq('meeting_id', createdMeetingId)
-      await supabase.from('meetings').delete().eq('meeting_id', createdMeetingId)
-      return res.status(500).json({ message: 'Cloudflare RealtimeKit credentials missing on server.' })
     }
 
     // Structured Audit Logging
@@ -459,13 +355,7 @@ export const createMeeting = async (req, res) => {
       meetingId: createdMeetingId,
       meetingCode: code,
       roomName,
-      cloudflareMeetingId: cfMeeting?.id || null,
-      cloudflareToken: cfHostParticipant?.token || null,
-      cloudflareParticipantId: cfHostParticipant?.participantId || null,
-      meeting: {
-        ...meeting,
-        cloudflare_meeting_id: cfMeeting?.id || meeting.cloudflare_meeting_id || null
-      }
+      meeting
     })
   } catch (err) {
     console.error('Create meeting error:', err)
@@ -477,17 +367,7 @@ export const createMeeting = async (req, res) => {
         console.error('Rollback error:', rbErr)
       }
     }
-    // Prevent orphaned Cloudflare meeting if DB insertion failed after Cloudflare creation
-    if (cfMeeting?.id) {
-      try {
-        await cloudflareService.endMeeting(cfMeeting.id)
-      } catch (cfCleanupErr) {
-        console.warn('[Rollback] Failed to clean up orphaned Cloudflare meeting:', cfCleanupErr.message)
-      }
-    }
-    const isCfError = err.code?.toString().startsWith('CLOUDFLARE') || err.message?.includes('Cloudflare')
-    const statusCode = isCfError ? 502 : 500
-    return res.status(statusCode).json({ message: err.message || 'Server error during meeting creation.' })
+    return res.status(500).json({ message: err.message || 'Server error during meeting creation.' })
   } finally {
     inFlightMeetingCreations.delete(req.user.id)
   }
@@ -730,73 +610,6 @@ export const joinMeeting = async (req, res) => {
 
     const displayName = currentUserRecord?.full_name?.trim() || req.user.full_name || req.user.name || 'Anonymous'
 
-    // Step 4.5: Cloudflare RealtimeKit Enrollment (only after atomic database admission succeeds!)
-    let cfParticipant = null
-    let cloudflareMeetingId = meeting.cloudflare_meeting_id || null
-
-    if (cloudflareService.isConfigured()) {
-      // Lazy provision Cloudflare meeting if host is joining and meeting predates migration
-      if (!cloudflareMeetingId && isHost) {
-        try {
-          const cfMtg = await cloudflareService.createMeeting({
-            title: meeting.meeting_title || 'Meetly AI Meeting'
-          })
-          cloudflareMeetingId = cfMtg.id
-          meeting.cloudflare_meeting_id = cfMtg.id
-          await supabase
-            .from('meetings')
-            .update({ cloudflare_meeting_id: cfMtg.id })
-            .eq('meeting_id', meeting.meeting_id)
-            .catch(() => {})
-          console.log(`[Cloudflare RealtimeKit] Lazily provisioned meeting ${cloudflareMeetingId}`)
-        } catch (cfErr) {
-          console.warn('[Join Meeting] Lazy Cloudflare meeting creation warning:', cfErr.message)
-        }
-      }
-
-      if (cloudflareMeetingId) {
-        const presetName = isHost ? getCloudflareHostPreset() : getCloudflareParticipantPreset()
-        try {
-          cfParticipant = await cloudflareService.addParticipant(cloudflareMeetingId, {
-            name: displayName,
-            presetName,
-            customParticipantId: req.user.id
-          })
-          console.log(`[Cloudflare RealtimeKit] Participant ${req.user.id} enrolled (preset: ${presetName})`)
-        } catch (cfEnrollErr) {
-          console.error('[Cloudflare RealtimeKit] Participant enrollment failed:', cfEnrollErr.message)
-          // DB rollback: Remove falsely admitted participant record so DB integrity is preserved
-          try {
-            await supabase
-              .from('participants')
-              .delete()
-              .eq('meeting_id', meeting.meeting_id)
-              .eq('user_id', req.user.id)
-          } catch (_) {}
-
-          return res.status(502).json({
-            success: false,
-            message: `Failed to enroll in Cloudflare RealtimeKit session: ${cfEnrollErr.message}`
-          })
-        }
-      }
-    }
-
-    if (cfParticipant?.participantId) {
-      try {
-        await supabase
-          .from('participants')
-          .update({ cloudflare_participant_id: cfParticipant.participantId })
-          .eq('meeting_id', meeting.meeting_id)
-          .eq('user_id', req.user.id)
-      } catch (_) {}
-    }
-
-    // Step 5: Verify Cloudflare RealtimeKit configuration
-    if (!cloudflareService.isConfigured()) {
-      return res.status(500).json({ message: 'Cloudflare RealtimeKit credentials missing on server.' })
-    }
-
     cancelCleanup(meeting.meeting_id)
 
     console.log(`[Join Success] User ${req.user.id} joined meeting ${meeting.meeting_code}`)
@@ -809,12 +622,8 @@ export const joinMeeting = async (req, res) => {
     return res.status(200).json({
       message: 'Joined meeting successfully.',
       roomName: meeting.room_name,
-      cloudflareToken: cfParticipant?.token || null,
-      cloudflareMeetingId: cloudflareMeetingId || null,
-      cloudflareParticipantId: cfParticipant?.participantId || null,
       meeting: {
         ...meeting,
-        cloudflare_meeting_id: cloudflareMeetingId || meeting.cloudflare_meeting_id || null,
         active_host_id: activeHostId,
         assigned_host_id: meeting.assigned_host_id || null,
         mute_all_enabled: muteAllEnabled,
@@ -937,8 +746,8 @@ export const leaveMeeting = async (req, res) => {
     }
 
     const query = isUuid(meetingId)
-      ? supabase.from('meetings').select('meeting_id, meeting_code, room_name, cloudflare_meeting_id').eq('meeting_id', meetingId)
-      : supabase.from('meetings').select('meeting_id, meeting_code, room_name, cloudflare_meeting_id').eq('meeting_code', meetingId.trim().toUpperCase())
+      ? supabase.from('meetings').select('meeting_id, meeting_code, room_name').eq('meeting_id', meetingId)
+      : supabase.from('meetings').select('meeting_id, meeting_code, room_name').eq('meeting_code', meetingId.trim().toUpperCase())
 
     const { data: meeting, error: fetchErr } = await query.maybeSingle()
 
@@ -946,14 +755,6 @@ export const leaveMeeting = async (req, res) => {
     if (!meeting) {
       return res.status(404).json({ message: 'Meeting not found.' })
     }
-
-    // Fetch existing participant record to obtain cloudflare_participant_id if available
-    const { data: participant } = await supabase
-      .from('participants')
-      .select('participant_id, cloudflare_participant_id, participant_status')
-      .eq('meeting_id', meeting.meeting_id)
-      .eq('user_id', req.user.id)
-      .maybeSingle()
 
     const now = new Date().toISOString()
 
@@ -969,16 +770,6 @@ export const leaveMeeting = async (req, res) => {
     if (leaveErr) throw leaveErr
 
     console.log(`[Leave] User ${req.user.id} left meeting ${meeting.meeting_id}`)
-
-    // Evict participant from Cloudflare RealtimeKit room if applicable
-    if (meeting.cloudflare_meeting_id && participant?.cloudflare_participant_id && cloudflareService.isConfigured()) {
-      try {
-        await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, participant.cloudflare_participant_id)
-        console.log(`[Leave] Successfully removed Cloudflare participant ${participant.cloudflare_participant_id} from meeting ${meeting.cloudflare_meeting_id}`)
-      } catch (cfErr) {
-        console.warn(`[Leave] Cloudflare removeParticipant warning for ${participant.cloudflare_participant_id}:`, cfErr.message)
-      }
-    }
 
     // Check if 0 active/joined participants remain in meeting
     const { data: remaining } = await supabase
@@ -1078,13 +869,16 @@ Stack/Caller: endMeeting inside meetingController.js
 
     cancelMeetingExpiration(meeting.meeting_id)
 
-    // Deactivate Cloudflare RealtimeKit meeting room if provisioned
-    if (meeting.cloudflare_meeting_id && cloudflareService.isConfigured()) {
-      try {
-        await cloudflareService.endMeeting(meeting.cloudflare_meeting_id)
-        console.log(`[Cloudflare RealtimeKit] Deactivated meeting ${meeting.cloudflare_meeting_id}`)
-      } catch (cfEndErr) {
-        console.warn(`[Cloudflare RealtimeKit] Deactivation warning for ${meeting.cloudflare_meeting_id}:`, cfEndErr.message)
+    // End Stream Video call room if configured (non-blocking)
+    if (isStreamConfigured()) {
+      const streamCallId = deriveStreamCallId(meeting)
+      if (streamCallId) {
+        try {
+          await moderateStreamParticipant({ callId: streamCallId, action: 'end' })
+          console.log(`[Stream Video] Ended call ${streamCallId}`)
+        } catch (streamEndErr) {
+          console.warn(`[Stream Video] End call warning for ${streamCallId}:`, streamEndErr?.code || streamEndErr?.message)
+        }
       }
     }
 

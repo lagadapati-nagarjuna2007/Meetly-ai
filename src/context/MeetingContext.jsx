@@ -19,10 +19,7 @@ export function MeetingProvider({ children }) {
   const [currentMeeting, setCurrentMeeting] = useState(null)
   const [roomName, setRoomName] = useState(null)
 
-  // Cloudflare RealtimeKit state (Sole meeting provider)
-  const [cloudflareToken, setCloudflareToken] = useState(null)
-  const [cloudflareMeetingId, setCloudflareMeetingId] = useState(null)
-  const [cloudflareParticipantId, setCloudflareParticipantId] = useState(null)
+  // Stream Video SDK is the sole meeting provider
   const [providerOverride, setProviderOverride] = useState(null)
 
   const [isLoading, setIsLoading] = useState(false)
@@ -37,15 +34,15 @@ export function MeetingProvider({ children }) {
   const joiningRef = useRef(false)
   const leavingRef = useRef(false)
 
-  // Cloudflare RealtimeKit is the sole provider
-  const activeProvider = cloudflareToken ? 'cloudflare' : null
+  // GetStream.io Video SDK is the sole meeting provider
+  const activeProvider = 'stream'
 
-  // Validates and sets provider override ('cloudflare' | null)
+  // Validates and sets provider override ('stream' | null)
   const setActiveProvider = useCallback((provider) => {
-    if (provider === null || provider === 'cloudflare') {
+    if (provider === null || provider === 'stream') {
       setProviderOverride(provider)
     } else {
-      console.warn(`[MeetingContext] Invalid provider override '${provider}' ignored. Cloudflare RealtimeKit is the sole provider.`)
+      console.warn(`[MeetingContext] Invalid provider override '${provider}' ignored. Stream Video SDK is the sole provider.`)
     }
   }, [])
 
@@ -53,9 +50,6 @@ export function MeetingProvider({ children }) {
   const clearCredentials = useCallback(() => {
     setCurrentMeeting(null)
     setRoomName(null)
-    setCloudflareToken(null)
-    setCloudflareMeetingId(null)
-    setCloudflareParticipantId(null)
     setProviderOverride(null)
   }, [])
 
@@ -94,7 +88,7 @@ export function MeetingProvider({ children }) {
   }, [user, refreshMeetings, clearCredentials])
 
   // 2. CREATE MEETING
-  // Atomic creation: stores meeting details and Cloudflare credentials
+  // Atomic creation: stores meeting details for Stream Video session
   const createMeeting = async (title, type = 'public', password = '', enableAiAnalyzer = false, enableAiAttendance = false, durationMinutes = 30) => {
     if (creatingRef.current) {
       console.log('[MeetingContext] Create meeting already in-flight, ignoring duplicate call.')
@@ -126,11 +120,7 @@ export function MeetingProvider({ children }) {
         throw new Error(data.message || 'Failed to create meeting')
       }
 
-      console.log('[MeetingContext] createMeeting backend success. Setting currentMeeting and credentials...')
-
-      const cfToken = data.cloudflareToken || null
-      const cfMeetingId = data.cloudflareMeetingId || data.meeting?.cloudflare_meeting_id || null
-      const cfParticipantId = data.cloudflareParticipantId || null
+      console.log('[MeetingContext] createMeeting backend success. Setting currentMeeting...')
 
       const activeMtg = {
         id: data.meetingCode || data.meeting.meeting_code,
@@ -141,10 +131,6 @@ export function MeetingProvider({ children }) {
         status: data.meeting.meeting_status,
         type: data.meeting.meeting_type,
         roomName: data.roomName || data.meeting.room_name,
-        cloudflareToken: cfToken,
-        cloudflareMeetingId: cfMeetingId,
-        cloudflareParticipantId: cfParticipantId,
-        cloudflare_meeting_id: cfMeetingId,
         durationMinutes: data.meeting?.duration_minutes || Number(durationMinutes),
         duration_minutes: data.meeting?.duration_minutes || Number(durationMinutes),
         scheduledEndTime: data.meeting?.scheduled_end_time || null,
@@ -162,14 +148,11 @@ export function MeetingProvider({ children }) {
         host_id: activeMtg.host_id,
         assigned_host_id: activeMtg.assigned_host_id,
         active_host_id: activeMtg.active_host_id,
-        hasCloudflareToken: Boolean(cfToken)
+        provider: 'stream'
       })
 
       setCurrentMeeting(activeMtg)
       setRoomName(data.roomName || data.meeting.room_name)
-      setCloudflareToken(cfToken)
-      setCloudflareMeetingId(cfMeetingId)
-      setCloudflareParticipantId(cfParticipantId)
 
       await refreshMeetings()
       return activeMtg
@@ -218,11 +201,7 @@ export function MeetingProvider({ children }) {
         return { status: 'waiting', message: data.message }
       }
 
-      console.log('[MeetingContext] joinMeeting backend success. Setting currentMeeting and credentials...')
-
-      const cfToken = data.cloudflareToken || null
-      const cfMeetingId = data.cloudflareMeetingId || data.meeting?.cloudflare_meeting_id || null
-      const cfParticipantId = data.cloudflareParticipantId || null
+      console.log('[MeetingContext] joinMeeting backend success. Setting currentMeeting...')
 
       const activeMtg = {
         id: data.meeting.meeting_code,
@@ -233,10 +212,6 @@ export function MeetingProvider({ children }) {
         status: data.meeting.meeting_status,
         type: data.meeting.meeting_type,
         roomName: data.roomName || data.meeting.room_name,
-        cloudflareToken: cfToken,
-        cloudflareMeetingId: cfMeetingId,
-        cloudflareParticipantId: cfParticipantId,
-        cloudflare_meeting_id: cfMeetingId,
         duration_minutes: data.meeting?.duration_minutes,
         durationMinutes: data.meeting?.duration_minutes,
         scheduled_end_time: data.meeting?.scheduled_end_time || null,
@@ -250,14 +225,11 @@ export function MeetingProvider({ children }) {
         host_id: activeMtg.host_id,
         assigned_host_id: activeMtg.assigned_host_id,
         active_host_id: activeMtg.active_host_id,
-        hasCloudflareToken: Boolean(cfToken)
+        provider: 'stream'
       })
 
       setCurrentMeeting(activeMtg)
       setRoomName(data.roomName)
-      setCloudflareToken(cfToken)
-      setCloudflareMeetingId(cfMeetingId)
-      setCloudflareParticipantId(cfParticipantId)
 
       await refreshMeetings()
 
@@ -565,12 +537,6 @@ export function MeetingProvider({ children }) {
         meetings,
         currentMeeting,
         roomName,
-        cloudflareToken,
-        setCloudflareToken,
-        cloudflareMeetingId,
-        setCloudflareMeetingId,
-        cloudflareParticipantId,
-        setCloudflareParticipantId,
         activeProvider,
         setActiveProvider,
         clearCredentials,

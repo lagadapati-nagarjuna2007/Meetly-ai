@@ -77,7 +77,7 @@ describe('Meetly AI — Phase 3: Stream Video Adapter & Virtual Camera Suite', (
 
     await joinStreamCallSession({ client: hostClient, callId: 'room-1', isHost: true })
     assert.deepEqual(hostEvents, [
-      ['call', 'default', 'room-1'],
+      ['call', 'meetly_meeting', 'room-1'],
       'getOrCreate',
       ['join', { create: false }]
     ])
@@ -96,7 +96,7 @@ describe('Meetly AI — Phase 3: Stream Video Adapter & Virtual Camera Suite', (
 
     await joinStreamCallSession({ client: attendeeClient, callId: 'room-1', isHost: false })
     assert.deepEqual(attendeeEvents, [
-      ['call', 'default', 'room-1'],
+      ['call', 'meetly_meeting', 'room-1'],
       ['join', { create: false }]
     ])
   })

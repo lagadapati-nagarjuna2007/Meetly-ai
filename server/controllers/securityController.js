@@ -2,22 +2,12 @@ import { supabase } from '../config/supabase.js'
 import { cancelCleanup } from '../services/meetingCleanup.js'
 import { authorizeHost } from '../utils/authHelper.js'
 import {
-  isCloudflareConfigured,
-  createCloudflareMeeting,
-  addCloudflareParticipant,
-  removeCloudflareParticipant,
-  endCloudflareMeeting,
-  refreshCloudflareParticipantToken
-} from '../config/cloudflareRealtime.js'
-import {
   isStreamConfigured,
   deriveStreamCallId,
+  addStreamCallMember,
+  removeStreamCallMember,
   moderateStreamParticipant
 } from '../config/streamVideo.js'
-
-// RealtimeKit participant preset
-export const getCloudflareParticipantPreset = () =>
-  process.env.CLOUDFLARE_REALTIME_PARTICIPANT_PRESET || 'meetly-participant'
 
 // Helper for structured audit logging
 const logAudit = ({ action, meetingCode, hostId, participantId, value }) => {
@@ -68,34 +58,11 @@ const invalidateUserRoomSockets = (req, roomName, userId) => {
   }
 }
 
-// Pluggable Cloudflare service reference allowing test dependency injection
-let cloudflareService = {
-  isConfigured: isCloudflareConfigured,
-  createMeeting: createCloudflareMeeting,
-  addParticipant: addCloudflareParticipant,
-  removeParticipant: removeCloudflareParticipant,
-  endMeeting: endCloudflareMeeting,
-  refreshParticipantToken: refreshCloudflareParticipantToken
-}
-
-export const setCloudflareService = (service) => {
-  cloudflareService = { ...cloudflareService, ...service }
-}
-
-export const resetCloudflareService = () => {
-  cloudflareService = {
-    isConfigured: isCloudflareConfigured,
-    createMeeting: createCloudflareMeeting,
-    addParticipant: addCloudflareParticipant,
-    removeParticipant: removeCloudflareParticipant,
-    endMeeting: endCloudflareMeeting,
-    refreshParticipantToken: refreshCloudflareParticipantToken
-  }
-}
-
 let streamModerationService = {
   isConfigured: isStreamConfigured,
   deriveCallId: deriveStreamCallId,
+  addMember: addStreamCallMember,
+  removeMember: removeStreamCallMember,
   moderateParticipant: moderateStreamParticipant
 }
 
@@ -107,6 +74,8 @@ export const resetStreamModerationService = () => {
   streamModerationService = {
     isConfigured: isStreamConfigured,
     deriveCallId: deriveStreamCallId,
+    addMember: addStreamCallMember,
+    removeMember: removeStreamCallMember,
     moderateParticipant: moderateStreamParticipant
   }
 }
@@ -275,7 +244,7 @@ export const getPendingRequests = async (req, res) => {
  */
 export const acceptJoinRequest = async (req, res) => {
   let meeting = null
-  let cfParticipant = null
+  let enrolledStreamMember = false
   try {
     const { meetingCode, userId } = req.body
     if (!meetingCode || !meetingCode.trim()) {
@@ -393,38 +362,27 @@ export const acceptJoinRequest = async (req, res) => {
       })
     }
 
-    const isCloudflareMeeting = Boolean(meeting.cloudflare_meeting_id)
-    cfParticipant = null
+    const streamCallId = streamModerationService.deriveCallId(meeting)
 
-    // 4. Step 2: Cloudflare RealtimeKit Credential Issuance (Asynchronous)
-    if (!cloudflareService.isConfigured()) {
-      console.error('[Security] Cloudflare is not configured for meeting admission.')
-      await rollbackParticipantAdmission(meeting.meeting_id, uppercaseCode, userId, fingerprint)
-      return res.status(502).json({
-        success: false,
-        code: 'CLOUDFLARE_NOT_CONFIGURED',
-        message: 'Cloudflare RealtimeKit is not configured on this server.'
-      })
-    }
-
-    const presetName = getCloudflareParticipantPreset()
-    const displayName = userRecord.full_name?.trim() || 'Anonymous'
-
-    try {
-      cfParticipant = await cloudflareService.addParticipant(meeting.cloudflare_meeting_id, {
-        name: displayName,
-        presetName,
-        customParticipantId: userId
-      })
-      console.log(`[Security] Cloudflare participant enrolled for user ${userId} in meeting ${meeting.cloudflare_meeting_id}`)
-    } catch (enrollErr) {
-      console.error(`[Security] Cloudflare participant enrollment failed for user ${userId}:`, enrollErr.message)
-      await rollbackParticipantAdmission(meeting.meeting_id, uppercaseCode, userId, fingerprint)
-      return res.status(502).json({
-        success: false,
-        code: 'CLOUDFLARE_ENROLLMENT_FAILED',
-        message: 'Failed to enroll participant in Cloudflare RealtimeKit session.'
-      })
+    // 4. Step 2: Stream Video Server-Managed Call Membership Enrollment (when configured)
+    if (streamModerationService.isConfigured() && streamCallId) {
+      try {
+        await streamModerationService.addMember({
+          callId: streamCallId,
+          userId,
+          role: 'call_member'
+        })
+        enrolledStreamMember = true
+        console.log(`[Security] Stream call_member enrolled for user ${userId} in call ${streamCallId}`)
+      } catch (enrollErr) {
+        console.error(`[Security] Stream member enrollment failed for user ${userId}:`, enrollErr?.code || enrollErr?.message)
+        await rollbackParticipantAdmission(meeting.meeting_id, uppercaseCode, userId, fingerprint)
+        return res.status(502).json({
+          success: false,
+          code: 'STREAM_ENROLLMENT_FAILED',
+          message: 'Failed to enroll participant in Stream Video call.'
+        })
+      }
     }
 
     // 5. Step 3: Atomic Finalization Guard (enrolling -> joined under advisory lock)
@@ -434,25 +392,18 @@ export const acceptJoinRequest = async (req, res) => {
       'finalize_participant_admission_tx',
       {
         p_meeting_id: meeting.meeting_id,
-        p_user_id: userId,
-        p_cloudflare_participant_id: cfParticipant?.participantId || null
+        p_user_id: userId
       }
     )
 
     if (finalizeErr || !isFinalized) {
       console.warn(`[Security] Admission finalization rejected for user ${userId}: participant was banned or removed during provider enrollment.`)
 
-      // If Cloudflare participant was created, evict immediately so no orphaned peer lingers
-      if (cfParticipant?.participantId && meeting.cloudflare_meeting_id) {
-        try {
-          await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, cfParticipant.participantId)
-          console.log(`[Security] Evicted mid-flight banned Cloudflare participant ${cfParticipant.participantId}`)
-        } catch (evictErr) {
-          console.warn('[Security] Concurrent ban Cloudflare eviction warning:', evictErr.message)
-        }
+      if (enrolledStreamMember && streamCallId) {
+        await streamModerationService.removeMember({ callId: streamCallId, userId }).catch(() => {})
       }
 
-      // Withhold credentials and return 403
+      // Withhold admission and return 403
       return res.status(403).json({
         success: false,
         code: 'FORBIDDEN',
@@ -461,8 +412,6 @@ export const acceptJoinRequest = async (req, res) => {
     }
 
     // 6. Step 4: Pre-Emission Delivery Verification
-    // Ensure that even in the sub-millisecond gap between finalization and socket delivery,
-    // if a ban committed, credentials are not delivered.
     const { data: verifiedPart } = await supabase
       .from('participants')
       .select('participant_status')
@@ -471,9 +420,9 @@ export const acceptJoinRequest = async (req, res) => {
       .maybeSingle()
 
     if (verifiedPart?.participant_status !== 'joined') {
-      console.warn(`[Security] Pre-emission check detected status ${verifiedPart?.participant_status} for user ${userId}. Withholding tokens.`)
-      if (cfParticipant?.participantId && meeting.cloudflare_meeting_id) {
-        await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, cfParticipant.participantId).catch(() => {})
+      console.warn(`[Security] Pre-emission check detected status ${verifiedPart?.participant_status} for user ${userId}. Withholding admission.`)
+      if (enrolledStreamMember && streamCallId) {
+        await streamModerationService.removeMember({ callId: streamCallId, userId }).catch(() => {})
       }
       return res.status(403).json({
         success: false,
@@ -484,7 +433,7 @@ export const acceptJoinRequest = async (req, res) => {
 
     cancelCleanup(meeting.meeting_id)
 
-    // 7. Targeted Socket.IO emission to the intended participant's socket(s) only
+    // 7. Targeted Socket.IO emission to the intended participant's socket(s) only (no tokens broadcast)
     const io = req.app.get('io')
     const roomUserSockets = req.app.get('roomUserSockets')
 
@@ -492,10 +441,7 @@ export const acceptJoinRequest = async (req, res) => {
       const acceptancePayload = {
         userId,
         roomName: meeting.room_name,
-        cloudflareToken: cfParticipant?.token || null,
-        cloudflareMeetingId: meeting.cloudflare_meeting_id || null,
-        cloudflareParticipantId: cfParticipant?.participantId || null,
-        activeProvider: 'cloudflare'
+        activeProvider: 'stream'
       }
 
       const targetUserId = String(userId).trim().toLowerCase()
@@ -520,25 +466,20 @@ export const acceptJoinRequest = async (req, res) => {
       meetingCode: uppercaseCode,
       hostId: req.user.id,
       participantId: userId,
-      value: 'cloudflare'
+      value: 'stream'
     })
 
     return res.status(200).json({
       success: true,
       message: 'Participant accepted.',
-      cloudflareToken: cfParticipant?.token || null,
-      cloudflareMeetingId: meeting.cloudflare_meeting_id || null,
-      cloudflareParticipantId: cfParticipant?.participantId || null,
-      activeProvider: 'cloudflare'
+      activeProvider: 'stream'
     })
   } catch (err) {
     console.error('[Security] acceptJoinRequest error:', err)
-    if (meeting?.cloudflare_meeting_id && cfParticipant?.participantId) {
-      try {
-        await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, cfParticipant.participantId)
-        console.log(`[Security] Evicted orphan Cloudflare participant ${cfParticipant.participantId} on error`)
-      } catch (evictErr) {
-        console.warn('[Security] Error cleanup Cloudflare eviction warning:', evictErr.message)
+    if (enrolledStreamMember && meeting) {
+      const callId = streamModerationService.deriveCallId(meeting)
+      if (callId) {
+        await streamModerationService.removeMember({ callId, userId: req.body?.userId }).catch(() => {})
       }
     }
     return res.status(500).json({
@@ -715,7 +656,7 @@ export const banDevice = async (req, res) => {
     // 2.5. Update participant record status to 'removed'
     const { data: participant } = await supabase
       .from('participants')
-      .select('participant_id, cloudflare_participant_id')
+      .select('participant_id, device_fingerprint')
       .eq('meeting_id', meeting.meeting_id)
       .eq('user_id', userId)
       .maybeSingle()
@@ -725,26 +666,6 @@ export const banDevice = async (req, res) => {
         .from('participants')
         .update({ participant_status: 'removed', left_at: new Date().toISOString() })
         .eq('participant_id', participant.participant_id)
-    }
-
-    // 2.5.5. Evict participant server-side from Cloudflare RealtimeKit room (including cross-account sessions)
-    if (meeting.cloudflare_meeting_id && cloudflareService.isConfigured()) {
-      const { data: targetParts } = await supabase
-        .from('participants')
-        .select('cloudflare_participant_id')
-        .eq('meeting_id', meeting.meeting_id)
-        .or(`user_id.eq.${userId},device_fingerprint.eq.${fingerprint}`)
-
-      for (const p of targetParts || []) {
-        if (p.cloudflare_participant_id) {
-          try {
-            await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, p.cloudflare_participant_id)
-            console.log(`[Security] Successfully evicted banned participant ${p.cloudflare_participant_id} from Cloudflare meeting ${meeting.cloudflare_meeting_id}`)
-          } catch (cfErr) {
-            console.warn(`[Security] Cloudflare ban eviction warning for ${p.cloudflare_participant_id}:`, cfErr.message)
-          }
-        }
-      }
     }
 
     // 2.5. Block participant in Stream Video call if configured (non-blocking)
@@ -901,7 +822,7 @@ export const removeParticipant = async (req, res) => {
     // 2. Update participant status to 'removed'
     const { data: participant } = await supabase
       .from('participants')
-      .select('participant_id, cloudflare_participant_id')
+      .select('participant_id, device_fingerprint')
       .eq('meeting_id', meeting.meeting_id)
       .eq('user_id', userId)
       .maybeSingle()
@@ -916,16 +837,6 @@ export const removeParticipant = async (req, res) => {
         .eq('participant_id', participant.participant_id)
 
       if (updateErr) throw updateErr
-    }
-
-    // 2.4. Evict participant server-side from Cloudflare RealtimeKit room (if applicable)
-    if (meeting.cloudflare_meeting_id && participant?.cloudflare_participant_id && cloudflareService.isConfigured()) {
-      try {
-        await cloudflareService.removeParticipant(meeting.cloudflare_meeting_id, participant.cloudflare_participant_id)
-        console.log(`[Security] Successfully removed participant ${participant.cloudflare_participant_id} from Cloudflare meeting ${meeting.cloudflare_meeting_id}`)
-      } catch (cfErr) {
-        console.warn(`[Security] Cloudflare removeParticipant warning for ${participant.cloudflare_participant_id}:`, cfErr.message)
-      }
     }
 
     // 2.5. Kick participant from Stream Video call if configured (non-blocking)

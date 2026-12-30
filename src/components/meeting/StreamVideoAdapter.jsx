@@ -7,9 +7,9 @@ import {
 } from '@stream-io/video-react-sdk'
 import { AlertTriangle } from 'lucide-react'
 import MeetingRoomView from './MeetingRoomView'
-import { getCameraErrorMessage } from './realtimeKitAdapterUtils'
 import {
   STREAM_CALL_TYPE,
+  getCameraErrorMessage,
   resolveStreamCallId,
   mapStreamCallingState,
   hasStreamCapability,
@@ -142,7 +142,7 @@ export function StreamVideoInner({
     setDeniedPermissions((prev) => prev.filter((p) => !grantedMap[p]))
   }, [canSendAudio, canSendVideo, canScreenShare])
 
-  // Host role calculations (matches RealtimeKitAdapter)
+  // Host role calculations
   const originalHostId = meetingData?.host_id || meetingData?.hostId
   const assignedHostId = meetingData?.assigned_host_id
   const activeHostId = meetingData?.active_host_id

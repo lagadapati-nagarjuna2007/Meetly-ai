@@ -1,60 +1,26 @@
 /**
  * Meetly AI — Provider Selection Utilities
- * Pure decision and validation functions for controlled migration between
- * Cloudflare RealtimeKit (default) and GetStream.io Video SDK (opt-in).
+ * GetStream.io Video SDK is the sole supported meeting provider.
+ * Cloudflare RealtimeKit and LiveKit have been removed.
  */
 
 /**
- * Resolves the effective media provider ('stream' | 'cloudflare' | null).
- *
- * Rules:
- * 1. Stream is selected ONLY when explicitly opted in (`activeProvider === 'stream'`
- *    or `streamEnabled === true`) AND Stream is not explicitly unavailable.
- * 2. Otherwise Cloudflare RealtimeKit remains the default fallback when `cloudflareToken` exists.
- * 3. Returns null when neither provider has usable credentials.
+ * Resolves the effective media provider ('stream').
  */
-export function resolveEffectiveProvider({
-  activeProvider = null,
-  cloudflareToken = null,
-  streamEnabled = false,
-  streamConfigured = true
-} = {}) {
-  const wantsStream = activeProvider === 'stream' || streamEnabled === true
-  if (wantsStream && streamConfigured !== false) {
-    return 'stream'
-  }
-
-  const hasCfToken = Boolean(typeof cloudflareToken === 'string' && cloudflareToken.trim())
-  if (hasCfToken) {
-    return 'cloudflare'
-  }
-
-  return null
+export function resolveEffectiveProvider() {
+  return 'stream'
 }
 
 /**
  * Determines mounting decision for the meeting provider.
- * Ensures at most ONE provider ever mounts for a given meeting.
- * LiveKit remains permanently disabled.
+ * Stream Video SDK is the sole active provider.
  */
-export function shouldMountProvider({
-  effectiveProvider,
-  cloudflareToken,
-  streamEnabled = false,
-  streamConfigured = true
-} = {}) {
-  const wantsStream = effectiveProvider === 'stream' || streamEnabled === true
-  const mountStream = wantsStream && streamConfigured !== false
-
-  const hasCfToken = Boolean(typeof cloudflareToken === 'string' && cloudflareToken.trim())
-  const mountCloudflare = !mountStream && (effectiveProvider === 'cloudflare' || !effectiveProvider) && hasCfToken
-
+export function shouldMountProvider({ hasMeetingData = true } = {}) {
+  const mountStream = Boolean(hasMeetingData)
   return {
-    mountCloudflare,
     mountStream,
-    mountLiveKit: false,
-    hasUsableCredentials: mountStream || mountCloudflare,
-    selectedProvider: mountStream ? 'stream' : (mountCloudflare ? 'cloudflare' : null)
+    hasUsableCredentials: mountStream,
+    selectedProvider: mountStream ? 'stream' : null
   }
 }
 
