@@ -98,7 +98,7 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.equal(cfg.settings.audio.access_request_enabled, false)
     assert.equal(cfg.settings.video.camera_default_on, false)
     assert.equal(cfg.settings.video.access_request_enabled, false)
-    assert.equal(cfg.settings.screensharing.access_request_enabled, true)
+    assert.equal(cfg.settings.screensharing.access_request_enabled, false)
   })
 
   it('3. authorizeStreamCallSession enforces host, admission, ban, lock, ended & missing rules', async () => {

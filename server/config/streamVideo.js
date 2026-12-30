@@ -92,7 +92,9 @@ export const getMeetlyCallTypeConfig = () => ({
     },
     screensharing: {
       enabled: true,
-      access_request_enabled: true
+      // Custom backend approval workflow (/api/meetings/security/screen-share/*)
+      // is the sole approval mechanism; disable built-in Stream access requests.
+      access_request_enabled: false
     }
   }
 })

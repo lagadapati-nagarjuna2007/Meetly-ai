@@ -42,10 +42,10 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     // Explicitly added call members get independent mic/camera, NOT screenshare
     assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call', 'send-audio', 'send-video'])
 
-    // Approval workflow enabled exclusively for screensharing
+    // Built-in Stream access requests disabled (custom backend approval workflow is authoritative)
     assert.equal(cfg.settings.audio.access_request_enabled, false)
     assert.equal(cfg.settings.video.access_request_enabled, false)
-    assert.equal(cfg.settings.screensharing.access_request_enabled, true)
+    assert.equal(cfg.settings.screensharing.access_request_enabled, false)
   })
 
   it('2. Server-managed call membership add/remove works and kick/block remove membership first', async () => {
