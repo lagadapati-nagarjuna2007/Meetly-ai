@@ -94,4 +94,16 @@ describe('Meetly AI — StreamPermissionControls Mount & Lifecycle Verification'
     assert.ok(src.includes('revoked.includes(STREAM_PERMISSIONS.SEND_VIDEO)'))
     assert.ok(src.includes('revoked.includes(STREAM_PERMISSIONS.SCREENSHARE)'))
   })
+
+  it('4. Synchronizes host_mute_toggle and meeting_mute_all_changed listeners with Stream mic state and cleans up', () => {
+    const src = fs.readFileSync(
+      path.join(repoRoot, 'src/components/meeting/StreamVideoAdapter.jsx'),
+      'utf8'
+    )
+    assert.ok(src.includes('useMicrophoneState'))
+    assert.ok(src.includes("currentSocket.on('host_mute_toggle'"))
+    assert.ok(src.includes("currentSocket.off('host_mute_toggle'"))
+    assert.ok(src.includes("currentSocket.on('meeting_mute_all_changed'"))
+    assert.ok(src.includes("currentSocket.off('meeting_mute_all_changed'"))
+  })
 })

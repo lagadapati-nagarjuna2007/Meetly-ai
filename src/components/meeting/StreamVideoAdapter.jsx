@@ -86,11 +86,13 @@ export function StreamVideoInner({
   isIntentionalLeaveRef,
   dbParticipants = []
 }) {
-  const { useCallCallingState, useLocalParticipant, useRemoteParticipants, useOwnCapabilities } = useCallStateHooks()
+  const { useCallCallingState, useLocalParticipant, useRemoteParticipants, useOwnCapabilities, useMicrophoneState } = useCallStateHooks()
   const callingState = useCallCallingState()
   const rawLocalParticipant = useLocalParticipant()
   const rawRemoteParticipants = useRemoteParticipants()
   const ownCapabilities = typeof useOwnCapabilities === 'function' ? useOwnCapabilities() : null
+  const micState = typeof useMicrophoneState === 'function' ? useMicrophoneState() : null
+  const wasMutedByHostRef = useRef(false)
 
   const isMountedRef = useRef(true)
   const isLeavingRef = useRef(false)
@@ -426,6 +428,74 @@ export function StreamVideoInner({
     },
     [call, canModerate, showToast]
   )
+
+  // Keep micActive aligned with Stream's authoritative microphone state
+  useEffect(() => {
+    if (micState && typeof micState.isMute === 'boolean' && isMountedRef.current) {
+      setMicActive(!micState.isMute)
+    }
+  }, [micState?.isMute])
+
+  // Socket.IO listener for host_mute_toggle (server-initiated individual mute)
+  useEffect(() => {
+    const currentSocket = socket?.current
+    if (!currentSocket) return undefined
+
+    const handleHostMuteToggle = async ({ userId: targetUid, participantIdentity, mute }) => {
+      const currentUid = user?.id
+      const isMe =
+        (currentUid && targetUid && String(targetUid) === String(currentUid)) ||
+        (currentUid && participantIdentity && String(participantIdentity) === String(currentUid))
+      if (!isMe || !call?.microphone) return
+
+      if (mute) {
+        wasMutedByHostRef.current = true
+        try {
+          await call.microphone.disable()
+        } catch {}
+        if (isMountedRef.current) setMicActive(false)
+        showToast?.('The host muted your microphone.', 'info')
+      } else if (wasMutedByHostRef.current) {
+        wasMutedByHostRef.current = false
+        try {
+          await call.microphone.enable()
+          if (isMountedRef.current) setMicActive(true)
+          showToast?.('Microphone unmuted.', 'success')
+        } catch {}
+      }
+    }
+
+    currentSocket.on('host_mute_toggle', handleHostMuteToggle)
+    return () => {
+      currentSocket.off('host_mute_toggle', handleHostMuteToggle)
+    }
+  }, [socket, socketReady, user?.id, call, showToast])
+
+  // Socket.IO listener for meeting_mute_all_changed (server-initiated mute-all lock)
+  useEffect(() => {
+    const currentSocket = socket?.current
+    if (!currentSocket) return undefined
+
+    const handleMuteAllChanged = async ({ muteAllEnabled }) => {
+      setMeetingData((prev) => (prev ? { ...prev, mute_all_enabled: Boolean(muteAllEnabled) } : null))
+
+      if (muteAllEnabled && !isHost && call?.microphone) {
+        wasMutedByHostRef.current = true
+        try {
+          await call.microphone.disable()
+        } catch {}
+        if (isMountedRef.current) setMicActive(false)
+        showToast?.('The host has locked all participant microphones.', 'info')
+      } else if (!muteAllEnabled && !isHost) {
+        showToast?.('Microphones are no longer locked by the host.', 'info')
+      }
+    }
+
+    currentSocket.on('meeting_mute_all_changed', handleMuteAllChanged)
+    return () => {
+      currentSocket.off('meeting_mute_all_changed', handleMuteAllChanged)
+    }
+  }, [socket, socketReady, isHost, call, setMeetingData, showToast])
 
   // Activate meeting once Stream call reports joined
   useEffect(() => {
