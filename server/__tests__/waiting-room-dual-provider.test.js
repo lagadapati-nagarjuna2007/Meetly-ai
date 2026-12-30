@@ -51,13 +51,13 @@ import {
   rejectJoinRequest,
   removeParticipant,
   banDevice,
-  setCloudflareService,
-  resetCloudflareService
+  setStreamModerationService,
+  resetStreamModerationService
 } from '../controllers/securityController.js'
 import {
   joinMeeting,
-  setCloudflareService as setMeetingCloudflareService,
-  resetCloudflareService as resetMeetingCloudflareService
+  setStreamMeetingService,
+  resetStreamMeetingService
 } from '../controllers/meetingController.js'
 import { supabase } from '../config/supabase.js'
 import { resolveEffectiveProvider, shouldMountProvider } from '../../src/components/meeting/providerSelectionUtils.js'
@@ -288,24 +288,26 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
       email: 'bob@meetly.ai'
     })
 
-    const cfMock = {
+    const streamMock = {
       isConfigured: () => true,
-      addParticipant: async (meetingId, params) => {
-        cloudflareCalls.addParticipant.push({ meetingId, params })
-        return {
-          participantId: CF_PART_ID,
-          token: CF_TOKEN,
-          name: params.name,
-          presetName: params.presetName
-        }
+      deriveCallId: (mtg) => mtg?.room_name || mtg?.meeting_code || mtg?.meeting_id || null,
+      addMember: async ({ callId, userId, role }) => {
+        cloudflareCalls.addParticipant.push({ meetingId: callId, params: { userId, role } })
+        return { synced: true, callId, userId, role }
       },
-      removeParticipant: async (meetingId, participantId) => {
-        cloudflareCalls.removeParticipant.push({ meetingId, participantId })
-        return { success: true }
+      removeMember: async ({ callId, userId }) => {
+        cloudflareCalls.removeParticipant.push({ meetingId: callId, participantId: userId })
+        return { synced: true, callId, userId }
+      },
+      moderateParticipant: async ({ callId, action, targetUserId }) => {
+        if (action === 'kick' || action === 'block') {
+          cloudflareCalls.removeParticipant.push({ meetingId: callId, participantId: targetUserId, action })
+        }
+        return { synced: true, action }
       }
     }
-    setCloudflareService(cfMock)
-    setMeetingCloudflareService(cfMock)
+    setStreamModerationService(streamMock)
+    setStreamMeetingService(streamMock)
 
     originalSupabaseFrom = supabase.from
     originalSupabaseRpc = supabase.rpc
@@ -1073,8 +1075,8 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
   afterEach(() => {
     supabase.from = originalSupabaseFrom
     supabase.rpc = originalSupabaseRpc
-    resetCloudflareService()
-    resetMeetingCloudflareService()
+    resetStreamModerationService()
+    resetStreamMeetingService()
   })
 
   // ── SCENARIO 1: Clean Device Admission (Cloudflare & LiveKit) ───────────────
@@ -1117,13 +1119,12 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
     const part = Array.from(mockParticipantsTable.values()).find((p) => p.user_id === PARTICIPANT_ID)
     assert.ok(part)
     assert.equal(part.participant_status, 'joined')
-    assert.equal(part.cloudflare_participant_id, CF_PART_ID)
 
     const cfAccepted = events1.find((e) => e.event === 'participant_accepted')
     assert.ok(cfAccepted)
     assert.equal(cfAccepted.target, 's-alice-123')
-    assert.equal(cfAccepted.payload.cloudflareToken, CF_TOKEN)
-    assert.equal(cfAccepted.payload.activeProvider, 'cloudflare')
+    assert.equal(cfAccepted.payload.activeProvider, 'stream')
+    assert.equal(cfAccepted.payload.cloudflareToken, undefined, 'No tokens should be broadcast over Socket.IO')
 
     // 1B: Participant B admission via Cloudflare RealtimeKit
     mockMeetingsTable.set('meeting-uuid-002', {
@@ -1156,8 +1157,8 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
     assert.equal(resLk.getStatusCode(), 200)
     const lkAccepted = eventsLk.find((e) => e.event === 'participant_accepted')
     assert.ok(lkAccepted)
-    assert.equal(lkAccepted.payload.activeProvider, 'cloudflare')
-    assert.equal(lkAccepted.payload.cloudflareToken, CF_TOKEN)
+    assert.equal(lkAccepted.payload.activeProvider, 'stream')
+    assert.equal(lkAccepted.payload.cloudflareToken, undefined)
     assert.equal(lkAccepted.payload.token, undefined)
   })
 
@@ -1251,9 +1252,9 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
     const bobReq = mockJoinRequestsTable.get('req-bob')
     assert.equal(bobReq, undefined, 'Shared device join request must be purged')
 
-    // Verify Cloudflare eviction occurred for Alice
+    // Verify Stream block/eviction occurred for Alice
     assert.equal(cloudflareCalls.removeParticipant.length, 1)
-    assert.equal(cloudflareCalls.removeParticipant[0].participantId, 'cf-part-alice')
+    assert.equal(cloudflareCalls.removeParticipant[0].participantId, PARTICIPANT_ID)
   })
 
   // ── SCENARIO 4: Concurrent Ban and Admission Without Deadlocks ──────────────
@@ -1321,12 +1322,13 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
       status: 'pending'
     })
 
-    // Simulate ban occurring during Cloudflare API enrollment
-    setCloudflareService({
+    // Simulate ban occurring during Stream member enrollment
+    setStreamModerationService({
       isConfigured: () => true,
-      addParticipant: async (meetingId, params) => {
-        cloudflareCalls.addParticipant.push({ meetingId, params })
-        // Concurrent ban executes while Cloudflare API is processing
+      deriveCallId: (mtg) => mtg?.room_name || mtg?.meeting_code || null,
+      addMember: async ({ callId, userId, role }) => {
+        cloudflareCalls.addParticipant.push({ meetingId: callId, params: { userId, role } })
+        // Concurrent ban executes while Stream enrollment is processing
         mockDeviceBansTable.set(`${MEETING_CODE}:${DEVICE_FINGERPRINT}`, {
           meeting_code: MEETING_CODE,
           device_fingerprint: DEVICE_FINGERPRINT
@@ -1335,16 +1337,11 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
         if (part) {
           part.participant_status = 'removed'
         }
-        return {
-          participantId: CF_PART_ID,
-          token: CF_TOKEN,
-          name: params.name,
-          presetName: params.presetName
-        }
+        return { synced: true, callId, userId, role }
       },
-      removeParticipant: async (meetingId, participantId) => {
-        cloudflareCalls.removeParticipant.push({ meetingId, participantId })
-        return { success: true }
+      removeMember: async ({ callId, userId }) => {
+        cloudflareCalls.removeParticipant.push({ meetingId: callId, participantId: userId })
+        return { synced: true }
       }
     })
 
@@ -1358,9 +1355,9 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
     assert.equal(res.getStatusCode(), 403)
     assert.equal(res.getData()?.code, 'FORBIDDEN')
 
-    // Verify Cloudflare participant was immediately evicted
+    // Verify Stream member was immediately removed
     assert.equal(cloudflareCalls.removeParticipant.length, 1)
-    assert.equal(cloudflareCalls.removeParticipant[0].participantId, CF_PART_ID)
+    assert.equal(cloudflareCalls.removeParticipant[0].participantId, PARTICIPANT_ID)
 
     // Verify NO participant_accepted event was emitted
     const acceptEvent = events.find((e) => e.event === 'participant_accepted')
@@ -1546,10 +1543,11 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
       status: 'pending'
     })
 
-    setCloudflareService({
+    setStreamModerationService({
       isConfigured: () => true,
-      addParticipant: async () => {
-        throw new Error('Cloudflare API 500 Service Unavailable')
+      deriveCallId: (mtg) => mtg?.room_name || mtg?.meeting_code || null,
+      addMember: async () => {
+        throw new Error('Stream API 500 Service Unavailable')
       }
     })
 
@@ -1561,7 +1559,7 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
     await acceptJoinRequest(req, res)
 
     assert.equal(res.getStatusCode(), 502)
-    assert.equal(res.getData()?.code, 'CLOUDFLARE_ENROLLMENT_FAILED')
+    assert.equal(res.getData()?.code, 'STREAM_ENROLLMENT_FAILED')
 
     // Join request must be restored
     const restoredReq = Array.from(mockJoinRequestsTable.values()).find((r) => r.user_id === PARTICIPANT_ID)
@@ -1727,43 +1725,23 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
 
     assert.equal(res.getStatusCode(), 200)
     assert.equal(cloudflareCalls.removeParticipant.length, 1)
-    assert.equal(cloudflareCalls.removeParticipant[0].meetingId, CF_MEETING_ID)
-    assert.equal(cloudflareCalls.removeParticipant[0].participantId, CF_PART_ID)
+    assert.equal(cloudflareCalls.removeParticipant[0].meetingId, ROOM_NAME)
+    assert.equal(cloudflareCalls.removeParticipant[0].participantId, PARTICIPANT_ID)
   })
 
   // ── FRONTEND UTILITIES ──────────────────────────────────────────────────────
-  it('15. Frontend providerSelectionUtils resolves Cloudflare and mounts RealtimeKitAdapter reactively', () => {
-    let provider = resolveEffectiveProvider({
-      activeProvider: null,
-      cloudflareToken: null,
-      livekitToken: null
-    })
-    assert.equal(provider, null)
+  it('15. Frontend providerSelectionUtils resolves Stream Video SDK as sole provider', () => {
+    const provider = resolveEffectiveProvider()
+    assert.equal(provider, 'stream')
 
-    let decisions = shouldMountProvider({
-      effectiveProvider: provider,
-      cloudflareToken: null,
-      livekitToken: null
-    })
-    assert.equal(decisions.mountCloudflare, false)
-    assert.equal(decisions.mountLiveKit, false)
+    const missing = shouldMountProvider({ hasMeetingData: false })
+    assert.equal(missing.mountStream, false)
+    assert.equal(missing.hasUsableCredentials, false)
 
-    const receivedCfToken = CF_TOKEN
-    provider = resolveEffectiveProvider({
-      activeProvider: 'cloudflare',
-      cloudflareToken: receivedCfToken,
-      livekitToken: null
-    })
-    assert.equal(provider, 'cloudflare')
-
-    decisions = shouldMountProvider({
-      effectiveProvider: provider,
-      cloudflareToken: receivedCfToken,
-      livekitToken: null
-    })
-    assert.equal(decisions.mountCloudflare, true, 'RealtimeKitAdapter must mount immediately without refresh')
-    assert.equal(decisions.mountLiveKit, false, 'LiveKit must not mount')
-    assert.equal(decisions.selectedProvider, 'cloudflare')
+    const ready = shouldMountProvider({ hasMeetingData: true })
+    assert.equal(ready.mountStream, true)
+    assert.equal(ready.hasUsableCredentials, true)
+    assert.equal(ready.selectedProvider, 'stream')
   })
 
   it('16. Frontend handler ignores admission events for other users or when already admitted', () => {
@@ -2943,17 +2921,18 @@ describe('Meetly AI — Waiting-Room Dual-Provider Concurrency & Admission Secur
       status: 'pending'
     })
 
-    // Cloudflare enrollment fails
-    setCloudflareService({
+    // Stream enrollment fails mid-flight while device is banned
+    setStreamModerationService({
       isConfigured: () => true,
-      addParticipant: async () => {
+      deriveCallId: (mtg) => mtg?.room_name || mtg?.meeting_code || null,
+      addMember: async () => {
         // Device is banned mid-flight!
         mockDeviceBansTable.set(`${MEETING_CODE}:${DEVICE_FINGERPRINT}`, {
           meeting_code: MEETING_CODE,
           device_fingerprint: DEVICE_FINGERPRINT,
           blocked_at: new Date().toISOString()
         })
-        throw new Error('Cloudflare network timeout during enrollment')
+        throw new Error('Stream network timeout during enrollment')
       }
     })
 

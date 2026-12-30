@@ -10,8 +10,8 @@ import {
 import {
   endMeeting,
   submitTranscriptChunk,
-  setCloudflareService,
-  resetCloudflareService
+  setStreamMeetingService,
+  resetStreamMeetingService
 } from '../controllers/meetingController.js'
 import { supabase } from '../config/supabase.js'
 
@@ -463,30 +463,28 @@ describe('Meetly AI — Phase 4, Step 6.7.3.2: Meeting End Finalization Suite', 
 
     afterEach(() => {
       supabase.from = originalFrom
-      resetCloudflareService()
+      resetStreamMeetingService()
     })
 
-    it('9a. LiveKit meeting (no cloudflare_meeting_id) terminates cleanly without Cloudflare calls', async () => {
-      const LIVEKIT_MTG_ID = '33333333-3333-4333-8333-333333333333'
-      const HOST_USER_ID = 'host-user-livekit-1'
+    it('9a. Meeting terminates cleanly without calling Stream end when Stream is not configured', async () => {
+      const MTG_ID = '33333333-3333-4333-8333-333333333333'
+      const HOST_USER_ID = 'host-user-unconfigured-1'
 
-      mockMeetings.set(LIVEKIT_MTG_ID, {
-        meeting_id: LIVEKIT_MTG_ID,
-        meeting_code: 'LIVEKIT1',
+      mockMeetings.set(MTG_ID, {
+        meeting_id: MTG_ID,
+        meeting_code: 'UNCFG1',
         host_id: HOST_USER_ID,
         active_host_id: HOST_USER_ID,
         assigned_host_id: null,
         meeting_status: 'Active',
-        room_name: 'meetly-livekit-room',
-        cloudflare_meeting_id: null // Standard LiveKit meeting
+        room_name: 'meetly-unconfigured-room'
       })
 
-      // Setup Cloudflare mock service to ensure it is NOT called
-      setCloudflareService({
-        isConfigured: () => true,
-        endMeeting: async (id) => {
-          cfServiceCalls.push(id)
-          return { success: true }
+      setStreamMeetingService({
+        isConfigured: () => false,
+        moderateParticipant: async ({ callId }) => {
+          cfServiceCalls.push(callId)
+          return { synced: true }
         }
       })
 
@@ -544,7 +542,7 @@ describe('Meetly AI — Phase 4, Step 6.7.3.2: Meeting End Finalization Suite', 
 
       const req = {
         user: { id: HOST_USER_ID },
-        body: { meetingId: LIVEKIT_MTG_ID },
+        body: { meetingId: MTG_ID },
         app: {
           get: (key) => (key === 'io' ? mockIo : null)
         }
@@ -565,39 +563,39 @@ describe('Meetly AI — Phase 4, Step 6.7.3.2: Meeting End Finalization Suite', 
 
       assert.strictEqual(statusCode, 200)
       assert.deepStrictEqual(responseBody, { message: 'Meeting ended successfully.' })
-      assert.strictEqual(mockMeetings.get(LIVEKIT_MTG_ID).meeting_status, 'Ended')
+      assert.strictEqual(mockMeetings.get(MTG_ID).meeting_status, 'Ended')
       assert.strictEqual(
         cfServiceCalls.length,
         0,
-        'Cloudflare deactivation must NOT be invoked for LiveKit meetings'
+        'Stream end call must NOT be invoked when Stream is unconfigured'
       )
       assert.ok(
         emittedEvents.some((e) => e.event === 'meeting_ended'),
-        'meeting_ended must be emitted to Socket.IO room for LiveKit participants'
+        'meeting_ended must be emitted to Socket.IO room'
       )
     })
 
-    it('9b. Cloudflare meeting (with cloudflare_meeting_id) deactivates Cloudflare session on end', async () => {
-      const CF_MTG_ID = '44444444-4444-4444-8444-444444444444'
-      const CF_SESSION_ID = 'cf-session-uuid-9999'
-      const HOST_USER_ID = 'host-user-cf-1'
+    it('9b. Stream meeting ends the Stream call session on host termination', async () => {
+      const STREAM_MTG_ID = '44444444-4444-4444-8444-444444444444'
+      const ROOM_NAME = 'meetly-stream-room'
+      const HOST_USER_ID = 'host-user-stream-1'
 
-      mockMeetings.set(CF_MTG_ID, {
-        meeting_id: CF_MTG_ID,
-        meeting_code: 'CFMTG1',
+      mockMeetings.set(STREAM_MTG_ID, {
+        meeting_id: STREAM_MTG_ID,
+        meeting_code: 'STRMTG1',
         host_id: HOST_USER_ID,
         active_host_id: HOST_USER_ID,
         assigned_host_id: null,
         meeting_status: 'Active',
-        room_name: 'meetly-cf-room',
-        cloudflare_meeting_id: CF_SESSION_ID
+        room_name: ROOM_NAME
       })
 
-      setCloudflareService({
+      setStreamMeetingService({
         isConfigured: () => true,
-        endMeeting: async (id) => {
-          cfServiceCalls.push(id)
-          return { success: true }
+        deriveCallId: (mtg) => mtg?.room_name || null,
+        moderateParticipant: async ({ callId, action }) => {
+          cfServiceCalls.push({ callId, action })
+          return { synced: true, action }
         }
       })
 
@@ -645,7 +643,7 @@ describe('Meetly AI — Phase 4, Step 6.7.3.2: Meeting End Finalization Suite', 
       let statusCode = 200
       const req = {
         user: { id: HOST_USER_ID },
-        body: { meetingId: CF_MTG_ID },
+        body: { meetingId: STREAM_MTG_ID },
         app: { get: () => null }
       }
       const res = {
@@ -659,9 +657,9 @@ describe('Meetly AI — Phase 4, Step 6.7.3.2: Meeting End Finalization Suite', 
       await endMeeting(req, res)
 
       assert.strictEqual(statusCode, 200)
-      assert.strictEqual(mockMeetings.get(CF_MTG_ID).meeting_status, 'Ended')
+      assert.strictEqual(mockMeetings.get(STREAM_MTG_ID).meeting_status, 'Ended')
       assert.strictEqual(cfServiceCalls.length, 1)
-      assert.strictEqual(cfServiceCalls[0], CF_SESSION_ID)
+      assert.deepStrictEqual(cfServiceCalls[0], { callId: ROOM_NAME, action: 'end' })
     })
   })
 })

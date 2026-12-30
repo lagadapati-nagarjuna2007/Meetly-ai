@@ -15,6 +15,25 @@ import {
   moderateStreamParticipant
 } from '../config/streamVideo.js'
 
+// Pluggable Stream meeting service reference for dependency injection / testing
+let streamMeetingService = {
+  isConfigured: isStreamConfigured,
+  deriveCallId: deriveStreamCallId,
+  moderateParticipant: moderateStreamParticipant
+}
+
+export const setStreamMeetingService = (service) => {
+  streamMeetingService = { ...streamMeetingService, ...service }
+}
+
+export const resetStreamMeetingService = () => {
+  streamMeetingService = {
+    isConfigured: isStreamConfigured,
+    deriveCallId: deriveStreamCallId,
+    moderateParticipant: moderateStreamParticipant
+  }
+}
+
 // In-flight meeting creation tracking to prevent duplicate creation on concurrent double-clicks / retries
 const inFlightMeetingCreations = new Set()
 
@@ -870,11 +889,11 @@ Stack/Caller: endMeeting inside meetingController.js
     cancelMeetingExpiration(meeting.meeting_id)
 
     // End Stream Video call room if configured (non-blocking)
-    if (isStreamConfigured()) {
-      const streamCallId = deriveStreamCallId(meeting)
+    if (streamMeetingService.isConfigured()) {
+      const streamCallId = streamMeetingService.deriveCallId(meeting)
       if (streamCallId) {
         try {
-          await moderateStreamParticipant({ callId: streamCallId, action: 'end' })
+          await streamMeetingService.moderateParticipant({ callId: streamCallId, action: 'end' })
           console.log(`[Stream Video] Ended call ${streamCallId}`)
         } catch (streamEndErr) {
           console.warn(`[Stream Video] End call warning for ${streamCallId}:`, streamEndErr?.code || streamEndErr?.message)
