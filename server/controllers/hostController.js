@@ -95,7 +95,7 @@ export const assignHost = async (req, res) => {
     }
 
     // Authorization: only the Original Host (host_id) can assign
-    const auth = await authorizeHost(meetingId, req.user.id, 'ownership')
+    const auth = await authorizeHost(meetingId, req.user.id, 'admin')
     if (!auth.passed) {
       return res.status(auth.status).json({
         success: false,
@@ -217,7 +217,7 @@ export const removeAssignedHost = async (req, res) => {
     }
 
     // Authorization: only the Original Host (host_id) can remove the assignment
-    const auth = await authorizeHost(meetingId, req.user.id, 'ownership')
+    const auth = await authorizeHost(meetingId, req.user.id, 'admin')
     if (!auth.passed) {
       return res.status(auth.status).json({
         success: false,

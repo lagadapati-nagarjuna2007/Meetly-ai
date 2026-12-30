@@ -766,9 +766,20 @@ export function StreamVideoInner({
     }
   }, [call, handleLeave, isIntentionalLeaveRef, releasePhysicalCameraIfUnneeded])
 
-  // Host end call for everyone
+  // Host end call for everyone — ONLY leave/end Stream call AFTER backend confirms termination
   const handleAdapterEndMeeting = useCallback(async () => {
     if (isLeavingRef.current) return
+
+    let endResult = { success: true }
+    if (typeof handleEndMeeting === 'function') {
+      endResult = await handleEndMeeting()
+    }
+
+    // Do NOT tear down the Stream call if user cancelled or backend rejected (e.g. 403)
+    if (!endResult || endResult.success === false) {
+      return
+    }
+
     isLeavingRef.current = true
     if (isIntentionalLeaveRef) {
       isIntentionalLeaveRef.current = true
@@ -783,10 +794,6 @@ export function StreamVideoInner({
       endForEveryone: true
     })
     virtualDeviceHandleRef.current = null
-
-    if (typeof handleEndMeeting === 'function') {
-      await handleEndMeeting()
-    }
   }, [call, handleEndMeeting, isIntentionalLeaveRef, releasePhysicalCameraIfUnneeded])
 
   return (

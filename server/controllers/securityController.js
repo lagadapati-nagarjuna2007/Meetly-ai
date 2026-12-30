@@ -186,7 +186,7 @@ export const getPendingRequests = async (req, res) => {
 
     const uppercaseCode = meetingCode.trim().toUpperCase()
 
-    const auth = await authorizeHost(uppercaseCode, req.user.id)
+    const auth = await authorizeHost(uppercaseCode, req.user.id, 'admin')
     if (!auth.passed) {
       if (auth.status === 403) {
         logAudit({
@@ -1026,7 +1026,7 @@ export const toggleMuteAll = async (req, res) => {
 
     const uppercaseCode = meetingCode.trim().toUpperCase()
 
-    // 1. Authorize host
+    // 1. Authorize host (active host only for Mute All)
     const auth = await authorizeHost(uppercaseCode, req.user.id)
     if (!auth.passed) {
       if (auth.status === 403) {

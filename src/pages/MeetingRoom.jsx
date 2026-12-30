@@ -239,8 +239,8 @@ function MeetingRoomInner() {
   // canManageMeeting: Original Host or Active Host can manage meeting
   const canManageMeeting = isOriginalHost || isActiveHost
 
-  // canManageHostAssignment: Original Host only (can assign/change/remove Assigned Host)
-  const canManageHostAssignment = isOriginalHost
+  // canManageHostAssignment: Original Host or Active Host can manage host assignment
+  const canManageHostAssignment = isOriginalHost || isActiveHost
 
   // Legacy alias for all existing code that references isHost — bound to canManageMeeting
   const isHost = canManageMeeting
@@ -283,9 +283,14 @@ function MeetingRoomInner() {
   const handleLeaveWithAttendanceRef = useRef(null)
 
   const [waitingRequests, setWaitingRequests] = useState([])
+  const pendingAccessDeniedRef = useRef(false)
+
+  useEffect(() => {
+    pendingAccessDeniedRef.current = false
+  }, [meetingData?.meeting_code, activeHostId, currentUserId])
 
   const fetchWaitingRequests = useCallback(async () => {
-    if (!meetingData?.meeting_code) return
+    if (!meetingData?.meeting_code || pendingAccessDeniedRef.current) return
     try {
       const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
       const headers = token ? { Authorization: `Bearer ${token}` } : {}
@@ -293,6 +298,12 @@ function MeetingRoomInner() {
         headers,
         credentials: 'include'
       })
+      if (res.status === 403) {
+        pendingAccessDeniedRef.current = true
+        setWaitingRequests([])
+        console.warn('[Security] Stopped polling pending requests: access denied (403).')
+        return
+      }
       const data = await res.json()
       if (res.ok && data.success) {
         setWaitingRequests(data.requests || [])
@@ -483,19 +494,28 @@ function MeetingRoomInner() {
   }, [handleLeave])
 
   const handleEndMeeting = useCallback(async () => {
-    if (!meetingData) return
+    if (!meetingData) return { success: false, cancelled: true }
     const confirmEnd = window.confirm('Are you sure you want to end this meeting for all participants?')
-    if (!confirmEnd) return
+    if (!confirmEnd) return { success: false, cancelled: true }
 
-    isIntentionalLeaveRef.current = true
-    if (sessionProviderRef) sessionProviderRef.current = null
     try {
-      await endMeeting(meetingData.meeting_id)
+      const result = await endMeeting(meetingData.meeting_id)
+      // Only mark leaving, clear credentials, report success, and redirect after backend confirms termination
+      isIntentionalLeaveRef.current = true
+      if (sessionProviderRef) sessionProviderRef.current = null
       showToast('Meeting ended successfully.', 'success')
       clearCredentials?.()
       navigate('/')
+      return { success: true, result }
     } catch (err) {
-      showToast(err.message || 'Failed to end meeting', 'error')
+      // Explicit authorization/API failure: do NOT report meeting ended, do NOT leave, do NOT redirect
+      isIntentionalLeaveRef.current = false
+      const msg = err?.status === 403
+        ? 'You are not authorized to end this meeting.'
+        : (err?.message || 'Failed to end meeting')
+      console.error('[MeetingRoom] End meeting rejected by backend:', msg)
+      showToast(msg, 'error')
+      return { success: false, error: err }
     }
   }, [meetingData, endMeeting, clearCredentials, navigate, showToast])
 
@@ -726,10 +746,17 @@ function MeetingRoomInner() {
         setEphemeralChatMessages([])
         setSelectedChatRecipient(null)
         setActiveChatConvTab('everyone')
-        const endMsg = data?.message || (data?.reason === 'duration_expired' ? 'The meeting duration has ended.' : 'The host has ended this meeting.')
+        const isExpired = data?.reason === 'duration_expired'
+        const endMsg = data?.message || (isExpired ? 'The meeting duration has expired.' : 'The host has ended this meeting.')
         showToast(endMsg, 'info')
-        console.log('[Frontend] Meeting ended. Reason:', data?.reason, 'Redirecting user to dashboard.')
-        setMeetingData((prev) => (prev ? { ...prev, meeting_status: 'Ended' } : null))
+        console.log(
+          isExpired
+            ? '[Frontend] Meeting expired (duration_expired). Redirecting user to dashboard.'
+            : `[Frontend] Meeting ended by host. Reason: ${data?.reason || 'host_ended'}. Redirecting user to dashboard.`
+        )
+        setMeetingData((prev) =>
+          prev ? { ...prev, meeting_status: 'Ended', end_reason: isExpired ? 'duration_expired' : (data?.reason || 'host_ended') } : null
+        )
         if (enableAiAttendanceRef.current && !isHostRef.current) {
           if (handleLeaveWithAttendanceRef.current) {
             await handleLeaveWithAttendanceRef.current()

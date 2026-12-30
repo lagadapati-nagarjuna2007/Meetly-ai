@@ -70,7 +70,31 @@ export const authorizeHost = async (meetingIdOrCode, userId, mode = 'manage') =>
     let passed = false
     let authorizedId = null
 
-    if (mode === 'ownership') {
+    if (mode === 'admin') {
+      // Meeting-level admin authority: Original Host (host_id) OR current Active Host (active_host_id).
+      // Falls back to host_id if active_host_id is NULL.
+      // Ordinary participants are strictly rejected with 403.
+      const originalHostId = String(meeting.host_id || '').trim().toLowerCase()
+      const activeHostId = meeting.active_host_id
+        ? String(meeting.active_host_id).trim().toLowerCase()
+        : originalHostId
+
+      passed = Boolean(originalHostId && userIdStr === originalHostId) ||
+        Boolean(activeHostId && userIdStr === activeHostId)
+
+      console.log(`\n==================================================`)
+      console.log(`[HOST AUTH DEBUG] mode=admin\nauthenticatedUserId: ${userId}\nmeetingId: ${meeting.meeting_id}\nactiveHostId: ${meeting.active_host_id || '(null→fallback to host_id)'}\noriginalHostId: ${meeting.host_id}\npassed: ${passed}`)
+      console.log(`==================================================\n`)
+
+      if (!passed) {
+        return {
+          passed: false,
+          status: 403,
+          message: `Unauthorized. Only the Original Host or Active Host can perform this action. (OriginalHost: ${originalHostId}, ActiveHost: ${activeHostId}, User: ${userIdStr})`,
+          meeting
+        }
+      }
+    } else if (mode === 'ownership') {
       // Ownership: only the permanent Original Host (host_id) is allowed.
       // Used for assign-host and remove-assigned-host operations.
       authorizedId = String(meeting.host_id || '').trim().toLowerCase()

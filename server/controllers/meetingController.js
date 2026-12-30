@@ -858,7 +858,7 @@ export const endMeeting = async (req, res) => {
     const { meetingId } = req.body
     console.log(`[End Function Call] endMeeting called for meetingId: ${meetingId}, user: ${req.user?.id}`)
 
-    const auth = await authorizeHost(meetingId, req.user.id)
+    const auth = await authorizeHost(meetingId, req.user.id, 'admin')
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
@@ -1162,7 +1162,7 @@ export const lockMeeting = async (req, res) => {
   try {
     const { meetingId, isLocked } = req.body
 
-    const auth = await authorizeHost(meetingId, req.user.id)
+    const auth = await authorizeHost(meetingId, req.user.id, 'manage')
     if (!auth.passed) {
       return res.status(auth.status).json({ message: auth.message })
     }
