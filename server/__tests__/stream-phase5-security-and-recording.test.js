@@ -13,7 +13,8 @@ import {
 import {
   detectProvider,
   getLocalMicTrack,
-  getRemoteAudioTracks
+  getRemoteAudioTracks,
+  subscribeToRoomAudio
 } from '../../src/components/meeting/screenRecorderAudioUtils.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -171,5 +172,91 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     assert.ok(src.includes('onRejectRequest'))
     assert.ok(src.includes('onRevokePermission'))
     assert.ok(src.includes('onCancelSelfRequest'))
+  })
+
+  it('6. subscribeToRoomAudio dynamically captures Stream joins, unmutes, track replacements, screenshare audio, leaves & cleanup', () => {
+    const makeSubject = (initial) => {
+      const listeners = new Set()
+      let unsubCount = 0
+      return {
+        getUnsubCount: () => unsubCount,
+        subscribe: (fn) => {
+          listeners.add(fn)
+          fn(initial)
+          return {
+            unsubscribe: () => {
+              unsubCount += 1
+              listeners.delete(fn)
+            }
+          }
+        },
+        emit: (val) => {
+          for (const fn of listeners) fn(val)
+        }
+      }
+    }
+
+    const localTrack = makeAudioTrack('local-1')
+    const bobMic1 = makeAudioTrack('bob-mic-1')
+    const bobMic2 = makeAudioTrack('bob-mic-2')
+    const bobShare = makeAudioTrack('bob-share-audio')
+
+    const local$ = makeSubject({ sessionId: 's-host', audioStream: makeStream([localTrack]) })
+    const remote$ = makeSubject([])
+    const room = { state: { callingState: 'joined', localParticipant$: local$, remoteParticipants$: remote$ } }
+
+    const added = []
+    const removed = []
+    const unsubscribe = subscribeToRoomAudio({
+      provider: 'stream',
+      room,
+      onTrackAdded: (ev) => added.push(ev),
+      onTrackRemoved: (ev) => removed.push(ev)
+    })
+
+    // 1. Host local mic captured immediately
+    assert.equal(added.length, 1)
+    assert.equal(added[0].id, 'local-mic')
+    assert.strictEqual(added[0].track, localTrack)
+
+    // 2. Attendee joins muted after recording starts (no remote audio yet)
+    remote$.emit([{ sessionId: 's-bob', audioStream: null }])
+    assert.equal(added.length, 1)
+
+    // 3. Attendee unmutes after recording starts
+    remote$.emit([{ sessionId: 's-bob', audioStream: makeStream([bobMic1]) }])
+    assert.equal(added.length, 2)
+    assert.equal(added[1].id, 'stream-s-bob-audio')
+    assert.strictEqual(added[1].track, bobMic1)
+
+    // Duplicate emission must NOT duplicate track
+    remote$.emit([{ sessionId: 's-bob', audioStream: makeStream([bobMic1]) }])
+    assert.equal(added.length, 2)
+
+    // 4. Track replacement + screen-share audio enabled
+    remote$.emit([
+      {
+        sessionId: 's-bob',
+        audioStream: makeStream([bobMic2]),
+        screenShareAudioStream: makeStream([bobShare])
+      }
+    ])
+    assert.equal(removed.some((r) => r.id === 'stream-s-bob-audio' && r.track === bobMic1), true)
+    assert.equal(added.some((a) => a.id === 'stream-s-bob-audio' && a.track === bobMic2), true)
+    assert.equal(added.some((a) => a.id === 'stream-s-bob-screenshare-audio' && a.track === bobShare), true)
+
+    // 5. Attendee leaves during recording
+    remote$.emit([])
+    assert.equal(removed.some((r) => r.id === 'stream-s-bob-audio' && r.track === bobMic2), true)
+    assert.equal(removed.some((r) => r.id === 'stream-s-bob-screenshare-audio' && r.track === bobShare), true)
+
+    // 6. Recording stops and cleans up all subscriptions idempotently
+    unsubscribe()
+    unsubscribe()
+    assert.equal(local$.getUnsubCount(), 1)
+    assert.equal(remote$.getUnsubCount(), 1)
+    const countBefore = added.length
+    remote$.emit([{ sessionId: 's-late', audioStream: makeStream([makeAudioTrack('late-mic')]) }])
+    assert.equal(added.length, countBefore)
   })
 })

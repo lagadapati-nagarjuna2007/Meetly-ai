@@ -373,6 +373,130 @@ export function subscribeToRoomAudio(params) {
     }
   }
 
+  // ── 0. STREAM VIDEO SDK REACTIVE SUBSCRIPTION PATH ─────────────────────────
+  if (effectiveProvider === 'stream') {
+    const activeRemoteTracks = new Map() // trackKey -> { participantId, track }
+    let activeLocalTrack = null
+
+    const reconcileRemoteSnapshot = (list = []) => {
+      if (isUnsubscribed) return
+      const nextTracks = new Map()
+
+      ;(Array.isArray(list) ? list : []).forEach((p) => {
+        if (!p) return
+        const pId = p.sessionId || p.id || p.userId || 'remote'
+        const raw = p.rawParticipant || p
+
+        // 1. Remote microphone audio
+        const micTrack =
+          p.audioTrack ||
+          raw?.audioStream?.getAudioTracks?.()?.[0] ||
+          null
+        if (micTrack && isLiveAudioTrack(micTrack)) {
+          nextTracks.set(`stream-${pId}-audio`, { participantId: pId, track: micTrack })
+        }
+
+        // 2. Remote screen-share audio
+        const shareAudioTrack =
+          p.screenShareTracks?.audio ||
+          raw?.screenShareAudioStream?.getAudioTracks?.()?.[0] ||
+          null
+        if (shareAudioTrack && isLiveAudioTrack(shareAudioTrack)) {
+          nextTracks.set(`stream-${pId}-screenshare-audio`, { participantId: pId, track: shareAudioTrack })
+        }
+      })
+
+      // Detect removed or replaced tracks
+      for (const [trackKey, prev] of Array.from(activeRemoteTracks.entries())) {
+        const next = nextTracks.get(trackKey)
+        if (!next) {
+          activeRemoteTracks.delete(trackKey)
+          onTrackRemoved?.({
+            id: trackKey,
+            participantId: prev.participantId,
+            track: prev.track,
+            isLocal: false
+          })
+        } else if (next.track !== prev.track) {
+          activeRemoteTracks.delete(trackKey)
+          onTrackRemoved?.({
+            id: trackKey,
+            participantId: prev.participantId,
+            track: prev.track,
+            isLocal: false
+          })
+        }
+      }
+
+      // Detect newly added (or replacement) tracks without duplicates
+      for (const [trackKey, next] of nextTracks.entries()) {
+        const prev = activeRemoteTracks.get(trackKey)
+        if (!prev || prev.track !== next.track) {
+          activeRemoteTracks.set(trackKey, next)
+          onTrackAdded?.({
+            id: trackKey,
+            participantId: next.participantId,
+            track: next.track,
+            isLocal: false
+          })
+        }
+      }
+    }
+
+    const reconcileLocalSnapshot = (localP) => {
+      if (isUnsubscribed) return
+      const raw = localP?.rawParticipant || localP
+      const micTrack =
+        localP?.audioTrack ||
+        raw?.audioStream?.getAudioTracks?.()?.[0] ||
+        null
+      const nextTrack = micTrack && isLiveAudioTrack(micTrack) ? micTrack : null
+      const pId = localP?.sessionId || localP?.id || localP?.userId || 'local'
+
+      if (activeLocalTrack && activeLocalTrack !== nextTrack) {
+        const prev = activeLocalTrack
+        activeLocalTrack = null
+        onTrackRemoved?.({
+          id: 'local-mic',
+          participantId: pId,
+          track: prev,
+          isLocal: true
+        })
+      }
+
+      if (nextTrack && activeLocalTrack !== nextTrack) {
+        activeLocalTrack = nextTrack
+        onTrackAdded?.({
+          id: 'local-mic',
+          participantId: pId,
+          track: nextTrack,
+          isLocal: true
+        })
+      }
+    }
+
+    // Subscribe to Stream CallState RxJS observables (`remoteParticipants$` & `localParticipant$`)
+    const remote$ = room?.state?.remoteParticipants$
+    if (remote$ && typeof remote$.subscribe === 'function') {
+      const sub = remote$.subscribe((list) => reconcileRemoteSnapshot(list))
+      cleanupTasks.push(() => {
+        if (typeof sub?.unsubscribe === 'function') sub.unsubscribe()
+        activeRemoteTracks.clear()
+      })
+    }
+
+    const local$ = room?.state?.localParticipant$
+    if (local$ && typeof local$.subscribe === 'function') {
+      const sub = local$.subscribe((p) => reconcileLocalSnapshot(p))
+      cleanupTasks.push(() => {
+        if (typeof sub?.unsubscribe === 'function') sub.unsubscribe()
+        activeLocalTrack = null
+      })
+    }
+
+    return unsubscribe
+  }
+
   // ── 1. CLOUDFLARE REALTIMEKIT SUBSCRIPTION PATH ────────────────────────────
   if (effectiveProvider === 'cloudflare') {
     const boundParticipants = new Map() // participantId -> listener cleanup
