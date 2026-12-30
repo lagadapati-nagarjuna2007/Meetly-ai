@@ -8,7 +8,7 @@ import {
   STREAM_ATTENDEE_BASE_CAPABILITIES,
   getMeetlyCallTypeConfig,
   authorizeStreamCallSession,
-  generateStreamCallToken,
+  generateStreamUserToken,
   transferStreamHostPermissions,
   moderateStreamParticipant
 } from '../config/streamVideo.js'
@@ -215,13 +215,17 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.equal(missingRes.status, 404)
   })
 
-  it('4. POST /api/stream/session ignores spoofed isHost/role, gates getOrCreate to hosts, and issues call-scoped JWT', async () => {
+  it('4. POST /api/stream/session ignores spoofed isHost/role, gates getOrCreate to hosts, adds call member, and issues standard user JWT', async () => {
     let getOrCreateCalls = 0
+    const memberOps = []
     const mockClient = {
       video: {
         call: () => ({
           getOrCreate: async () => {
             getOrCreateCalls += 1
+          },
+          updateCallMembers: async (req) => {
+            memberOps.push(req)
           }
         })
       }
@@ -234,9 +238,8 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
       }),
       getConfig: () => ({ apiKey: TEST_KEY, apiSecret: TEST_SECRET }),
       getClient: () => mockClient,
-      generateCallToken: (uid, opts) =>
-        generateStreamCallToken(uid, {
-          ...opts,
+      generateUserToken: (uid) =>
+        generateStreamUserToken(uid, {
           configOverrides: { apiKey: TEST_KEY, apiSecret: TEST_SECRET }
         })
     })
@@ -254,12 +257,14 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.equal(attendeeRes.body.role, 'attendee')
     assert.equal(attendeeRes.body.isHost, false)
     assert.equal(attendeeRes.body.canCreateCall, false)
+    assert.equal(attendeeRes.body.tokenType, 'user')
     assert.equal(getOrCreateCalls, 0, 'Attendee must NEVER trigger getOrCreate')
+    assert.deepEqual(memberOps, [{ update_members: [{ user_id: 'user-uuid-0002', role: 'attendee' }] }])
     assert.ok(!JSON.stringify(attendeeRes.body).includes(TEST_SECRET))
 
     const decoded = jwt.verify(attendeeRes.body.token, TEST_SECRET)
     assert.equal(decoded.user_id, 'user-uuid-0002')
-    assert.deepEqual(decoded.call_cids, [`${STREAM_CALL_TYPE}:${baseMeeting.room_name}`])
+    assert.equal(decoded.call_cids, undefined, 'Must issue standard user token, NOT call_cids call token')
 
     // Host triggers getOrCreate
     const hostRes = makeMockRes()
@@ -273,6 +278,7 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.equal(hostRes.statusCode, 200)
     assert.equal(hostRes.body.role, 'host')
     assert.equal(hostRes.body.canCreateCall, true)
+    assert.equal(hostRes.body.tokenType, 'user')
     assert.equal(getOrCreateCalls, 1)
   })
 

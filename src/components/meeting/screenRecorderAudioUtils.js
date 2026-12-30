@@ -36,8 +36,20 @@ export function isLiveAudioTrack(track) {
 export function detectProvider(params) {
   const { room, localParticipant, participants, activeProvider } = params || {}
   // 1. Authoritative caller hint
-  if (activeProvider === 'cloudflare' || activeProvider === 'livekit') {
+  if (activeProvider === 'stream' || activeProvider === 'cloudflare' || activeProvider === 'livekit') {
     return activeProvider
+  }
+
+  // 1b. Stream Video SDK indicators
+  if (
+    localParticipant?.isStream === true ||
+    room?.state?.participants$ !== undefined ||
+    room?.state?.callingState !== undefined
+  ) {
+    return 'stream'
+  }
+  if (Array.isArray(participants) && participants.length > 0 && participants[0]?.isStream === true) {
+    return 'stream'
   }
 
   // 2. Cloudflare RealtimeKit client indicators on room
@@ -106,6 +118,18 @@ export function getLocalMicTrack(params) {
   const { provider, room, localParticipant } = params || {}
   const effectiveProvider = provider || detectProvider({ room, localParticipant })
 
+  if (effectiveProvider === 'stream') {
+    const streamTrack =
+      localParticipant?.audioTrack ||
+      localParticipant?.rawParticipant?.audioStream?.getAudioTracks?.()?.[0] ||
+      room?.state?.localParticipant?.audioStream?.getAudioTracks?.()?.[0] ||
+      null
+    if (streamTrack && streamTrack.kind === 'audio') {
+      return streamTrack
+    }
+    return null
+  }
+
   if (effectiveProvider === 'cloudflare') {
     const cfTrack = localParticipant?.audioTrack || room?.self?.audioTrack || null
     if (cfTrack && cfTrack.kind === 'audio') {
@@ -148,6 +172,58 @@ export function getRemoteAudioTracks(params) {
   const effectiveProvider = provider || detectProvider({ room, participants })
   const result = []
   const seenIds = new Set()
+
+  if (effectiveProvider === 'stream') {
+    const list = Array.isArray(participants) && participants.length > 0
+      ? participants
+      : Array.isArray(room?.state?.remoteParticipants)
+        ? room.state.remoteParticipants
+        : []
+
+    list.forEach((p) => {
+      if (!p) return
+      const pId = p.id || p.sessionId || p.userId || 'remote'
+      const raw = p.rawParticipant || p
+
+      // 1. Remote microphone audio track (verified StreamVideoParticipant.audioStream)
+      const audioTrack =
+        p.audioTrack ||
+        raw?.audioStream?.getAudioTracks?.()?.[0] ||
+        null
+
+      if (audioTrack && audioTrack.kind === 'audio') {
+        const trackKey = `stream-${pId}-audio`
+        if (!seenIds.has(trackKey)) {
+          seenIds.add(trackKey)
+          result.push({
+            id: trackKey,
+            participantId: pId,
+            track: audioTrack
+          })
+        }
+      }
+
+      // 2. Remote screen-sharing audio track (verified StreamVideoParticipant.screenShareAudioStream)
+      const shareAudioTrack =
+        p.screenShareTracks?.audio ||
+        raw?.screenShareAudioStream?.getAudioTracks?.()?.[0] ||
+        null
+
+      if (shareAudioTrack && shareAudioTrack.kind === 'audio') {
+        const shareKey = `stream-${pId}-screenshare-audio`
+        if (!seenIds.has(shareKey)) {
+          seenIds.add(shareKey)
+          result.push({
+            id: shareKey,
+            participantId: pId,
+            track: shareAudioTrack
+          })
+        }
+      }
+    })
+
+    return result
+  }
 
   if (effectiveProvider === 'cloudflare') {
     // 1. Iterate normalized participants array from MeetingRoomView

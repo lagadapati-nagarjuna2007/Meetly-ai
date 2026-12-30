@@ -67,20 +67,28 @@ export const getMeetlyCallTypeConfig = () => ({
   grants: {
     host: [...STREAM_HOST_CAPABILITIES],
     admin: [...STREAM_HOST_CAPABILITIES],
-    user: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
-    attendee: [...STREAM_ATTENDEE_BASE_CAPABILITIES]
+    // Member-only access policy: only explicitly added call members/attendees may join.
+    call_member: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
+    attendee: [...STREAM_ATTENDEE_BASE_CAPABILITIES],
+    // Ordinary users, guests, and anonymous users cannot bypass waiting-room admission.
+    user: [],
+    guest: [],
+    anonymous: []
   },
   settings: {
     audio: {
       mic_default_on: false,
-      default_device: 'speaker'
+      default_device: 'speaker',
+      access_request_enabled: true
     },
     video: {
       camera_default_on: false,
-      enabled: true
+      enabled: true,
+      access_request_enabled: true
     },
     screensharing: {
-      enabled: true
+      enabled: true,
+      access_request_enabled: true
     }
   }
 })
@@ -466,8 +474,51 @@ export const authorizeStreamCallSession = async ({
 }
 
 /**
- * Synchronizes Stream call permissions during host transfer so there are never
- * two simultaneous active hosts holding moderation authority.
+ * Adds or updates a member on a Stream call (server-managed call membership).
+ */
+export const addStreamCallMember = async ({
+  callId,
+  userId,
+  role = 'attendee',
+  callType = STREAM_CALL_TYPE,
+  options = {}
+}) => {
+  const normalizedUserId = normalizeStreamUserId(userId)
+  if (!callId || typeof callId !== 'string' || !callId.trim()) {
+    return { synced: false, reason: 'MISSING_CALL_ID' }
+  }
+  const client = options.client || getStreamClient(options)
+  const call = client.video.call(callType, callId.trim())
+  await call.updateCallMembers({
+    update_members: [{ user_id: normalizedUserId, role }]
+  })
+  return { synced: true, callId: callId.trim(), userId: normalizedUserId, role }
+}
+
+/**
+ * Removes a user's Stream call membership so they can no longer rejoin.
+ */
+export const removeStreamCallMember = async ({
+  callId,
+  userId,
+  callType = STREAM_CALL_TYPE,
+  options = {}
+}) => {
+  const normalizedUserId = normalizeStreamUserId(userId)
+  if (!callId || typeof callId !== 'string' || !callId.trim()) {
+    return { synced: false, reason: 'MISSING_CALL_ID' }
+  }
+  const client = options.client || getStreamClient(options)
+  const call = client.video.call(callType, callId.trim())
+  await call.updateCallMembers({
+    remove_members: [normalizedUserId]
+  })
+  return { synced: true, callId: callId.trim(), userId: normalizedUserId }
+}
+
+/**
+ * Synchronizes Stream call permissions and membership roles during host transfer
+ * so there are never two simultaneous active hosts holding moderation authority.
  */
 export const transferStreamHostPermissions = async ({
   callId,
@@ -482,6 +533,14 @@ export const transferStreamHostPermissions = async ({
 
   const client = options.client || getStreamClient(options)
   const call = client.video.call(callType, callId)
+
+  if (typeof call.updateCallMembers === 'function') {
+    const updateMembers = [{ user_id: newHostId, role: 'host' }]
+    if (previousHostId && String(previousHostId).toLowerCase() !== String(newHostId).toLowerCase()) {
+      updateMembers.push({ user_id: previousHostId, role: 'attendee' })
+    }
+    await call.updateCallMembers({ update_members: updateMembers })
+  }
 
   await call.updateUserPermissions({
     user_id: newHostId,
@@ -505,6 +564,8 @@ export const transferStreamHostPermissions = async ({
 
 /**
  * Executes server-side Stream moderation actions aligned with Meetly's security controls.
+ * For 'kick' and 'block', also removes server-managed call membership so removed/banned
+ * users cannot rejoin using an existing user token.
  */
 export const moderateStreamParticipant = async ({
   callId,
@@ -523,10 +584,16 @@ export const moderateStreamParticipant = async ({
   switch (action) {
     case 'kick':
       if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      if (typeof call.updateCallMembers === 'function') {
+        await call.updateCallMembers({ remove_members: [targetUserId] })
+      }
       await call.kickUser({ user_id: targetUserId })
       return { synced: true, action }
     case 'block':
       if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      if (typeof call.updateCallMembers === 'function') {
+        await call.updateCallMembers({ remove_members: [targetUserId] })
+      }
       await call.blockUser({ user_id: targetUserId })
       return { synced: true, action }
     case 'mute':

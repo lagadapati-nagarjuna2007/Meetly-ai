@@ -10,9 +10,9 @@ import {
   getStreamConfig,
   getStreamClient,
   generateStreamUserToken,
-  generateStreamCallToken,
   normalizeStreamUserId,
   authorizeStreamCallSession,
+  addStreamCallMember,
   STREAM_CALL_TYPE
 } from '../config/streamVideo.js'
 
@@ -73,7 +73,8 @@ export const createStreamSessionHandler = ({
   getConfig = getStreamConfig,
   getClient = getStreamClient,
   authorizeSession = authorizeStreamCallSession,
-  generateCallToken = generateStreamCallToken
+  addCallMember = addStreamCallMember,
+  generateUserToken = generateStreamUserToken
 } = {}) => {
   return async (req, res) => {
     try {
@@ -120,11 +121,13 @@ export const createStreamSessionHandler = ({
         })
       }
 
+      const callType = authResult.callType || STREAM_CALL_TYPE
+      const client = getClient()
+
       // Only the backend-verified active host may create/initialize the Stream call.
       if (authResult.canCreateCall) {
         try {
-          const client = getClient()
-          const call = client.video.call(authResult.callType || STREAM_CALL_TYPE, authResult.callId)
+          const call = client.video.call(callType, authResult.callId)
           if (typeof call.getOrCreate === 'function') {
             await call.getOrCreate({
               data: {
@@ -139,20 +142,35 @@ export const createStreamSessionHandler = ({
             message: 'Failed to initialize Stream meeting call.'
           })
         }
+      } else {
+        // Server-managed call membership: add verified admitted attendee to the call.
+        // Removing membership later immediately revokes access because we issue a
+        // standard user token (NOT a call_cids call token).
+        try {
+          await addCallMember({
+            callId: authResult.callId,
+            userId,
+            role: authResult.role,
+            callType,
+            options: { client }
+          })
+        } catch (memberErr) {
+          console.error('[StreamController] Stream call member enrollment failed:', memberErr?.code || 'STREAM_MEMBER_ERROR')
+          return res.status(502).json({
+            message: 'Failed to authorize meeting membership.'
+          })
+        }
       }
 
-      const token = generateCallToken(userId, {
-        callId: authResult.callId,
-        callType: authResult.callType || STREAM_CALL_TYPE,
-        role: authResult.role
-      })
+      const token = generateUserToken(userId)
 
       return res.status(200).json({
         apiKey,
         userId,
-        callType: authResult.callType || STREAM_CALL_TYPE,
+        callType,
         callId: authResult.callId,
         token,
+        tokenType: 'user',
         role: authResult.role,
         canCreateCall: authResult.canCreateCall,
         isHost: authResult.isHost,
