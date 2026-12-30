@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import {
   StreamCall,
   OwnCapability,
+  ParticipantsAudio,
   useCallStateHooks,
   useStreamVideoClient
 } from '@stream-io/video-react-sdk'
@@ -798,6 +799,7 @@ export function StreamVideoInner({
 
   return (
     <>
+      <ParticipantsAudio participants={rawRemoteParticipants || []} />
       <MeetingRoomView
         room={call}
         localParticipant={localParticipant}
