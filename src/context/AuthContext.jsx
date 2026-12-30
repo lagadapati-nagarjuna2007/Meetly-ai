@@ -1,17 +1,9 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
+import { getAuthHeaders } from '../utils/authHeaders'
 
 const AuthContext = createContext(null)
 const API_URL = `${import.meta.env.VITE_API_URL}/api/auth`
-
-const getAuthHeaders = () => {
-  const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
-  const headers = { 'Content-Type': 'application/json' }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-  return headers
-}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)

@@ -1,5 +1,6 @@
 import { BrowserRouter } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext'
+import { StreamVideoProvider } from './context/StreamVideoProvider'
 import { MeetingProvider } from './context/MeetingContext'
 import { ToastProvider } from './components/Toast'
 import AppRoutes from './routes'
@@ -11,9 +12,11 @@ function App() {
     <BrowserRouter>
       <ToastProvider>
         <AuthProvider>
-          <MeetingProvider>
-            <AppRoutes />
-          </MeetingProvider>
+          <StreamVideoProvider>
+            <MeetingProvider>
+              <AppRoutes />
+            </MeetingProvider>
+          </StreamVideoProvider>
         </AuthProvider>
       </ToastProvider>
     </BrowserRouter>
