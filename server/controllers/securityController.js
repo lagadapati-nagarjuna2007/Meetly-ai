@@ -80,7 +80,7 @@ export const resetStreamModerationService = () => {
   }
 }
 
-const syncStreamModeration = async (meeting, action, targetUserId = null) => {
+const syncStreamModeration = async (meeting, action, targetUserId = null, targetUserIds = []) => {
   if (!meeting || !streamModerationService.isConfigured()) return
   const callId = streamModerationService.deriveCallId(meeting)
   if (!callId) return
@@ -88,10 +88,41 @@ const syncStreamModeration = async (meeting, action, targetUserId = null) => {
     await streamModerationService.moderateParticipant({
       callId,
       action,
-      targetUserId
+      targetUserId,
+      targetUserIds
     })
   } catch (err) {
     console.warn(`[Security] Stream ${action} sync warning:`, err?.code || err?.message)
+  }
+}
+
+const getAdmittedNonHostUserIds = async (meeting) => {
+  if (!meeting?.meeting_id) return []
+  const hostIds = new Set(
+    [meeting.host_id, meeting.assigned_host_id, meeting.active_host_id]
+      .filter(Boolean)
+      .map((id) => String(id).trim().toLowerCase())
+  )
+  try {
+    const query = supabase
+      .from('participants')
+      .select('user_id, participant_status')
+      .eq('meeting_id', meeting.meeting_id)
+
+    const { data, error } = typeof query.in === 'function'
+      ? await query.in('participant_status', ['joined', 'active', 'disconnected'])
+      : await query
+
+    if (error || !Array.isArray(data)) return []
+    return Array.from(
+      new Set(
+        data
+          .filter((p) => p?.user_id && !hostIds.has(String(p.user_id).trim().toLowerCase()))
+          .map((p) => String(p.user_id).trim())
+      )
+    )
+  } catch {
+    return []
   }
 }
 
@@ -1026,14 +1057,19 @@ export const toggleMuteAll = async (req, res) => {
     const io = req.app.get('io')
     if (io) {
       io.to(roomName).emit('meeting_mute_all_changed', {
-        muteAllEnabled: isMuteAll
+        muteAllEnabled: isMuteAll,
+        lockedByHostId: isMuteAll ? req.user.id : null
       })
       console.log(`[Security Socket] Emitted 'meeting_mute_all_changed' (${isMuteAll}) to room ${roomName}`)
     }
 
-    // 3.5. Enforce server-side Stream mute-all when enabled
+    // 3.5. Enforce server-side Stream mute-all lock (mute + revoke send-audio) or unlock (restore send-audio)
+    // Only targets non-host admitted participants so the host retains control of their own mic.
+    const nonHostUserIds = await getAdmittedNonHostUserIds(meeting)
     if (isMuteAll) {
-      await syncStreamModeration(meeting, 'mute-all')
+      await syncStreamModeration(meeting, 'mute-all', null, nonHostUserIds)
+    } else {
+      await syncStreamModeration(meeting, 'unlock-all', null, nonHostUserIds)
     }
 
     // 4. Audit log

@@ -31,7 +31,7 @@ const makeStream = (tracks) => ({
 })
 
 describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI & Recording', () => {
-  it('1. meetly_meeting call type enforces member-only access and enables access_request_enabled', () => {
+  it('1. meetly_meeting call type enforces member-only access, default audio/video, and screenshare-only access requests', () => {
     const cfg = getMeetlyCallTypeConfig()
 
     // Non-members cannot bypass waiting-room admission
@@ -39,12 +39,12 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     assert.deepEqual(cfg.grants.guest, [])
     assert.deepEqual(cfg.grants.anonymous, [])
 
-    // Explicitly added call members can join receive-only
-    assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call'])
+    // Explicitly added call members get independent mic/camera, NOT screenshare
+    assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call', 'send-audio', 'send-video'])
 
-    // Permission requests enabled for audio, video, and screensharing
-    assert.equal(cfg.settings.audio.access_request_enabled, true)
-    assert.equal(cfg.settings.video.access_request_enabled, true)
+    // Approval workflow enabled exclusively for screensharing
+    assert.equal(cfg.settings.audio.access_request_enabled, false)
+    assert.equal(cfg.settings.video.access_request_enabled, false)
     assert.equal(cfg.settings.screensharing.access_request_enabled, true)
   })
 
@@ -160,16 +160,17 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     )
   })
 
-  it('5. StreamPermissionControls exposes separate attendee requests and host approval/revocation', () => {
+  it('5. StreamPermissionControls handles host screen-share approval/revocation and attendee confirmation modal without mic/cam requests', () => {
     const src = fs.readFileSync(
       path.join(repoRoot, 'src/components/meeting/StreamPermissionControls.jsx'),
       'utf8'
     )
     assert.ok(src.includes('stream-host-permission-panel'))
     assert.ok(src.includes('stream-attendee-permission-bar'))
-    assert.ok(src.includes('STREAM_PERMISSIONS.SEND_AUDIO'))
-    assert.ok(src.includes('STREAM_PERMISSIONS.SEND_VIDEO'))
+    assert.ok(src.includes('screen-share-request-modal'))
     assert.ok(src.includes('STREAM_PERMISSIONS.SCREENSHARE'))
+    assert.equal(src.includes('STREAM_PERMISSIONS.SEND_AUDIO'), false)
+    assert.equal(src.includes('STREAM_PERMISSIONS.SEND_VIDEO'), false)
     assert.ok(src.includes('onApproveRequest'))
     assert.ok(src.includes('onRejectRequest'))
     assert.ok(src.includes('onRevokePermission'))

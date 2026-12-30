@@ -37,6 +37,15 @@ import {
   muteParticipant,
   toggleMuteAll
 } from '../controllers/securityController.js'
+import {
+  requestScreenShare,
+  cancelScreenShareRequest,
+  approveScreenShareRequest,
+  rejectScreenShareRequest,
+  revokeScreenSharePermission,
+  verifyScreenShareAuthorization,
+  getScreenShareStatus
+} from '../controllers/screenShareController.js'
 import { authenticateToken } from '../middleware/auth.js'
 import { requireInternalSecret } from '../middleware/internalAuth.js'
 import recordingRoutes from './recording.js'
@@ -76,6 +85,15 @@ router.post('/security/toggle-auto-admit', toggleAutoAdmit)
 router.post('/security/remove', removeParticipant)
 router.post('/security/mute-participant', muteParticipant)
 router.post('/security/toggle-mute-all', toggleMuteAll)
+
+// Screen-share host approval routes (server-enforced)
+router.post('/security/screen-share/request', requestScreenShare)
+router.post('/security/screen-share/cancel', cancelScreenShareRequest)
+router.post('/security/screen-share/approve', approveScreenShareRequest)
+router.post('/security/screen-share/reject', rejectScreenShareRequest)
+router.post('/security/screen-share/revoke', revokeScreenSharePermission)
+router.post('/security/screen-share/verify', verifyScreenShareAuthorization)
+router.get('/security/screen-share/status/:meetingCode', getScreenShareStatus)
 
 // Details and metadata endpoints
 router.get('/details/:meetingId', getMeetingDetails)

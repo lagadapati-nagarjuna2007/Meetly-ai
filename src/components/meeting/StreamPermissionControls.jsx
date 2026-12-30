@@ -1,34 +1,32 @@
 import React from 'react'
-import { Mic, Video, Monitor, Hand, Check, X, ShieldOff, Clock } from 'lucide-react'
+import { Monitor, Check, X, ShieldOff, Clock, Send } from 'lucide-react'
 import { STREAM_PERMISSIONS } from './streamPermissionUtils'
 
-const PERMISSION_META = {
-  [STREAM_PERMISSIONS.SEND_AUDIO]: { label: 'Microphone', Icon: Mic },
-  [STREAM_PERMISSIONS.SEND_VIDEO]: { label: 'Camera', Icon: Video },
-  [STREAM_PERMISSIONS.SCREENSHARE]: { label: 'Screen Share', Icon: Monitor }
-}
-
 /**
- * Isolated attendee permission-request & host approval UI for Stream Video.
- * Derives visibility strictly from actual Stream call capabilities rather than
- * maintaining conflicting local permission state.
+ * Screen-sharing host approval UI for Stream Video.
+ *
+ * Camera and microphone controls are independent for all participants (no approval required).
+ * This component handles ONLY:
+ * - Host view: Pending screen-share requests (Approve / Reject) and approved sharers (Revoke).
+ * - Attendee view: Status badge/cancel for active screen-share requests.
+ * - Confirmation modal: Shown when a non-host clicks "Share Screen" before sending a request.
  */
 export function StreamPermissionControls({
   canModerate = false,
-  canSendAudio = false,
-  canSendVideo = false,
-  canScreenShare = false,
-  pendingSelfRequests = [],
-  deniedPermissions = [],
+  screenShareStatus = 'none',
+  showScreenShareConfirm = false,
+  screenShareRequestLoading = false,
   pendingHostRequests = [],
   approvedParticipants = [],
-  onRequestPermission,
+  onConfirmSendScreenShareRequest,
+  onDismissScreenShareConfirm,
   onCancelSelfRequest,
+  onStartApprovedScreenShare,
   onApproveRequest,
   onRejectRequest,
   onRevokePermission
 }) {
-  // ── Host Moderation View ───────────────────────────────────────
+  // ── Host Moderation View (Screen-Share Requests Only) ──────────
   if (canModerate) {
     const hasPending = Array.isArray(pendingHostRequests) && pendingHostRequests.length > 0
     const hasApproved = Array.isArray(approvedParticipants) && approvedParticipants.length > 0
@@ -45,12 +43,11 @@ export function StreamPermissionControls({
         {hasPending && (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-300">
-              <Hand size={13} />
-              <span>Permission Requests ({pendingHostRequests.length})</span>
+              <Monitor size={13} />
+              <span>Screen Share Requests ({pendingHostRequests.length})</span>
             </div>
             {pendingHostRequests.map((req) => {
-              const label = req.user?.name || req.userId
-              const perms = Array.isArray(req.permissions) ? req.permissions : []
+              const label = req.userName || req.user?.name || req.userId
               return (
                 <div
                   key={req.userId}
@@ -62,25 +59,13 @@ export function StreamPermissionControls({
                       <Clock size={10} /> Pending
                     </span>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {perms.map((perm) => {
-                      const meta = PERMISSION_META[perm] || { label: perm, Icon: Hand }
-                      const PermIcon = meta.Icon
-                      return (
-                        <span
-                          key={perm}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-400/30 text-[10px] text-purple-200"
-                        >
-                          <PermIcon size={10} />
-                          {meta.label}
-                        </span>
-                      )
-                    })}
+                  <div className="text-[11px] text-slate-300">
+                    Requests permission to share their screen.
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => onApproveRequest?.(req.userId, perms)}
+                      onClick={() => onApproveRequest?.(req.userId, [STREAM_PERMISSIONS.SCREENSHARE])}
                       className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors cursor-pointer"
                     >
                       <Check size={12} /> Approve
@@ -102,31 +87,23 @@ export function StreamPermissionControls({
         {hasApproved && (
           <div className="flex flex-col gap-1.5 border-t border-white/10 pt-2">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Granted Permissions
+              Approved Screen Sharing
             </div>
             {approvedParticipants.map((p) => (
               <div
                 key={p.userId}
                 className="flex items-center justify-between gap-2 bg-slate-800/50 rounded-lg px-2 py-1.5"
               >
-                <span className="text-[11px] text-slate-200 truncate">{p.name || p.userId}</span>
-                <div className="flex items-center gap-1">
-                  {(p.permissions || []).map((perm) => {
-                    const meta = PERMISSION_META[perm] || { label: perm, Icon: ShieldOff }
-                    return (
-                      <button
-                        key={perm}
-                        type="button"
-                        title={`Revoke ${meta.label}`}
-                        onClick={() => onRevokePermission?.(p.userId, [perm])}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-rose-600/80 text-[10px] text-slate-200 hover:text-white transition-colors cursor-pointer"
-                      >
-                        <ShieldOff size={10} />
-                        {meta.label}
-                      </button>
-                    )
-                  })}
-                </div>
+                <span className="text-[11px] text-slate-200 truncate">{p.userName || p.name || p.userId}</span>
+                <button
+                  type="button"
+                  title="Revoke Screen Share"
+                  onClick={() => onRevokePermission?.(p.userId, [STREAM_PERMISSIONS.SCREENSHARE])}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-rose-600/80 text-[10px] text-slate-200 hover:text-white transition-colors cursor-pointer"
+                >
+                  <ShieldOff size={10} />
+                  Revoke
+                </button>
               </div>
             ))}
           </div>
@@ -135,66 +112,90 @@ export function StreamPermissionControls({
     )
   }
 
-  // ── Attendee Request-to-Speak View ─────────────────────────────
-  const capabilityState = [
-    { perm: STREAM_PERMISSIONS.SEND_AUDIO, granted: canSendAudio },
-    { perm: STREAM_PERMISSIONS.SEND_VIDEO, granted: canSendVideo },
-    { perm: STREAM_PERMISSIONS.SCREENSHARE, granted: canScreenShare }
-  ]
-
-  const allGranted = capabilityState.every((c) => c.granted)
-  if (allGranted) return null
-
+  // ── Attendee Confirmation Dialog + Status Pill ─────────────────
   return (
-    <div
-      className="bg-slate-900/95 border border-white/10 rounded-2xl p-2.5 shadow-2xl backdrop-blur-md flex flex-wrap items-center gap-1.5"
-      data-testid="stream-attendee-permission-bar"
-    >
-      {capabilityState.map(({ perm, granted }) => {
-        const meta = PERMISSION_META[perm]
-        const PermIcon = meta.Icon
-        const isPending = pendingSelfRequests.includes(perm)
-        const isDenied = deniedPermissions.includes(perm)
+    <>
+      {showScreenShareConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          data-testid="screen-share-request-modal"
+        >
+          <div className="bg-slate-900 border border-white/15 rounded-2xl p-5 max-w-sm w-full shadow-2xl flex flex-col gap-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/30 flex items-center justify-center text-purple-300">
+                <Monitor size={18} />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Request Screen Sharing</h3>
+                <p className="text-xs text-slate-400">Host approval is required before sharing.</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Send a request to the meeting host to allow you to share your screen?
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={onDismissScreenShareConfirm}
+                disabled={screenShareRequestLoading}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onConfirmSendScreenShareRequest}
+                disabled={screenShareRequestLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                <Send size={13} />
+                {screenShareRequestLoading ? 'Sending...' : 'Send Request'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-        if (granted) {
-          return (
-            <span
-              key={perm}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-300"
-            >
-              <PermIcon size={12} />
-              {meta.label} Granted
-            </span>
-          )
-        }
-
-        if (isPending) {
-          return (
+      {screenShareStatus && screenShareStatus !== 'none' && screenShareStatus !== 'cancelled' && screenShareStatus !== 'revoked' && (
+        <div
+          className="bg-slate-900/95 border border-white/10 rounded-2xl p-2.5 shadow-2xl backdrop-blur-md flex items-center gap-2"
+          data-testid="stream-attendee-permission-bar"
+        >
+          {screenShareStatus === 'pending' && (
             <button
-              key={perm}
               type="button"
-              onClick={() => onCancelSelfRequest?.(perm)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/30 hover:bg-amber-500/25 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
+              onClick={() => onCancelSelfRequest?.(STREAM_PERMISSIONS.SCREENSHARE)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/30 hover:bg-amber-500/25 text-[11px] font-medium text-amber-200 transition-colors cursor-pointer"
             >
               <Clock size={12} />
-              {meta.label} Pending · Cancel
+              Screen Share Pending · Cancel
             </button>
-          )
-        }
+          )}
 
-        return (
-          <button
-            key={perm}
-            type="button"
-            onClick={() => onRequestPermission?.(perm)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-purple-600/80 border border-white/10 text-[11px] font-medium text-slate-100 transition-colors cursor-pointer"
-          >
-            <PermIcon size={12} />
-            {isDenied ? `Retry ${meta.label}` : `Request ${meta.label}`}
-          </button>
-        )
-      })}
-    </div>
+          {screenShareStatus === 'approved' && (
+            <button
+              type="button"
+              onClick={onStartApprovedScreenShare}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 hover:bg-emerald-500/30 text-[11px] font-semibold text-emerald-200 transition-colors cursor-pointer"
+            >
+              <Monitor size={12} />
+              Approved · Start Sharing
+            </button>
+          )}
+
+          {(screenShareStatus === 'rejected' || screenShareStatus === 'expired') && (
+            <button
+              type="button"
+              onClick={onConfirmSendScreenShareRequest}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/30 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 transition-colors cursor-pointer"
+            >
+              <Monitor size={12} />
+              {screenShareStatus === 'expired' ? 'Request Expired · Retry' : 'Request Rejected · Retry'}
+            </button>
+          )}
+        </div>
+      )}
+    </>
   )
 }
 

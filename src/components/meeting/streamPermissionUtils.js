@@ -1,14 +1,9 @@
 /**
- * Stream Video Request-to-Speak & Host Permission Approval Utilities
+ * Stream Video Screen-Share Permission Approval Utilities
  *
- * Strictly enforces granular permissions using Stream's official APIs:
- * - call.requestPermissions({ permissions })
- * - call.on('call.permission_request', handler)
- * - call.grantPermissions(userId, permissions)
- * - call.revokePermissions(userId, permissions)
- *
- * A request for microphone access ('send-audio') NEVER automatically grants
- * camera ('send-video') or screen sharing ('screenshare').
+ * Participants control their camera ('send-video') and microphone ('send-audio')
+ * independently without host approval (unless locked by host Mute All).
+ * ONLY screen sharing ('screenshare') requires explicit host approval.
  */
 
 export const STREAM_PERMISSIONS = {
@@ -17,7 +12,8 @@ export const STREAM_PERMISSIONS = {
   SCREENSHARE: 'screenshare'
 }
 
-const ALLOWED_REQUESTABLE = new Set(Object.values(STREAM_PERMISSIONS))
+// Host approval workflow is strictly restricted to screen sharing.
+const ALLOWED_REQUESTABLE = new Set([STREAM_PERMISSIONS.SCREENSHARE])
 
 /**
  * Filters a list of capabilities to only valid requestable publish permissions.

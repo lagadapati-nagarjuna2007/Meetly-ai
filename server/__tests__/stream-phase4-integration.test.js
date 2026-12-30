@@ -81,7 +81,7 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     })
   })
 
-  it('2. meetly_meeting call type gives host full publish+moderation and call_member receive-only', () => {
+  it('2. meetly_meeting call type grants independent audio+video to call_member and gates screenshare to host approval', () => {
     const cfg = getMeetlyCallTypeConfig()
     assert.equal(cfg.name, STREAM_CALL_TYPE)
     assert.ok(cfg.grants.host.includes('send-audio'))
@@ -90,12 +90,15 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.ok(cfg.grants.host.includes('update-call-permissions'))
     assert.ok(cfg.grants.host.includes('end-call'))
 
-    assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call'])
-    assert.equal(cfg.grants.call_member.includes('send-audio'), false)
-    assert.equal(cfg.grants.call_member.includes('send-video'), false)
+    assert.deepEqual(cfg.grants.call_member, ['join-call', 'read-call', 'send-audio', 'send-video'])
+    assert.equal(cfg.grants.call_member.includes('send-audio'), true)
+    assert.equal(cfg.grants.call_member.includes('send-video'), true)
     assert.equal(cfg.grants.call_member.includes('screenshare'), false)
     assert.equal(cfg.settings.audio.mic_default_on, false)
+    assert.equal(cfg.settings.audio.access_request_enabled, false)
     assert.equal(cfg.settings.video.camera_default_on, false)
+    assert.equal(cfg.settings.video.access_request_enabled, false)
+    assert.equal(cfg.settings.screensharing.access_request_enabled, true)
   })
 
   it('3. authorizeStreamCallSession enforces host, admission, ban, lock, ended & missing rules', async () => {
@@ -241,7 +244,7 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.deepEqual(upsertedUsers, [{ id: 'host-uuid-0001' }])
   })
 
-  it('5. Request-to-speak and host approval enforce granular permissions', async () => {
+  it('5. Screen-share approval utility restricts requestable permissions strictly to screenshare', async () => {
     const ops = []
     const call = {
       requestPermissions: async (payload) => ops.push(['request', payload.permissions]),
@@ -249,20 +252,21 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
       revokePermissions: async (userId, perms) => ops.push(['revoke', userId, perms])
     }
 
-    await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_AUDIO] })
-    assert.deepEqual(ops[0], ['request', ['send-audio']])
-    await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_VIDEO] })
-    assert.deepEqual(ops[1], ['request', ['send-video']])
-    await approveStreamPermissionRequest({ call, userId: 'u2', permissions: ['send-audio'] })
-    assert.deepEqual(ops[2], ['grant', 'u2', ['send-audio']])
-    await revokeStreamPermissions({ call, userId: 'u2', permissions: ['send-audio'] })
-    assert.deepEqual(ops[3], ['revoke', 'u2', ['send-audio']])
+    await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SCREENSHARE] })
+    assert.deepEqual(ops[0], ['request', ['screenshare']])
+    await assert.rejects(() => requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_AUDIO] }))
+    await assert.rejects(() => requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_VIDEO] }))
+    await approveStreamPermissionRequest({ call, userId: 'u2', permissions: ['screenshare'] })
+    assert.deepEqual(ops[1], ['grant', 'u2', ['screenshare']])
+    await revokeStreamPermissions({ call, userId: 'u2', permissions: ['screenshare'] })
+    assert.deepEqual(ops[2], ['revoke', 'u2', ['screenshare']])
 
     const store = createPermissionRequestStore()
     store.add({ user: { id: 'u2', name: 'Bob' }, permissions: ['send-audio'] })
-    store.add({ user: { id: 'u2', name: 'Bob' }, permissions: ['send-video'] })
+    assert.equal(store.size(), 0)
+    store.add({ user: { id: 'u2', name: 'Bob' }, permissions: ['screenshare'] })
     assert.equal(store.size(), 1)
-    assert.deepEqual(store.get('u2').permissions, ['send-audio', 'send-video'])
+    assert.deepEqual(store.get('u2').permissions, ['screenshare'])
     store.remove('u2')
     assert.equal(store.size(), 0)
   })

@@ -43,12 +43,12 @@ export const STREAM_HOST_CAPABILITIES = [
 
 export const STREAM_ATTENDEE_BASE_CAPABILITIES = [
   'join-call',
-  'read-call'
+  'read-call',
+  'send-audio',
+  'send-video'
 ]
 
 export const STREAM_ATTENDEE_REQUESTABLE_CAPABILITIES = [
-  'send-audio',
-  'send-video',
   'screenshare'
 ]
 
@@ -60,7 +60,8 @@ let cachedApiSecret = null
 /**
  * Returns the declarative Stream call-type definition for `meetly_meeting`.
  * Hosts receive full publish + moderation capabilities.
- * Attendees join receive-only and must request audio/video/screenshare permissions.
+ * Attendees join with independent microphone (`send-audio`) and camera (`send-video`)
+ * access; ONLY screen sharing (`screenshare`) requires host approval.
  */
 export const getMeetlyCallTypeConfig = () => ({
   name: STREAM_CALL_TYPE,
@@ -78,12 +79,12 @@ export const getMeetlyCallTypeConfig = () => ({
     audio: {
       mic_default_on: false,
       default_device: 'speaker',
-      access_request_enabled: true
+      access_request_enabled: false
     },
     video: {
       camera_default_on: false,
       enabled: true,
-      access_request_enabled: true,
+      access_request_enabled: false,
       target_resolution: {
         width: 1280,
         height: 720
@@ -583,11 +584,15 @@ export const transferStreamHostPermissions = async ({
  * Executes server-side Stream moderation actions aligned with Meetly's security controls.
  * For 'kick' and 'block', also removes server-managed call membership so removed/banned
  * users cannot rejoin using an existing user token.
+ * For 'mute-all', mutes non-host participants AND revokes `send-audio` so they cannot
+ * bypass the lock by calling Stream APIs directly.
+ * For 'unlock-all', restores `send-audio` without modifying camera or screen-share permissions.
  */
 export const moderateStreamParticipant = async ({
   callId,
   action,
   targetUserId = null,
+  targetUserIds = [],
   callType = STREAM_CALL_TYPE,
   options = {}
 }) => {
@@ -597,6 +602,9 @@ export const moderateStreamParticipant = async ({
 
   const client = options.client || getStreamClient(options)
   const call = client.video.call(callType, callId)
+  const normalizedTargetIds = Array.isArray(targetUserIds)
+    ? Array.from(new Set(targetUserIds.map((id) => String(id || '').trim()).filter(Boolean)))
+    : []
 
   switch (action) {
     case 'kick':
@@ -618,8 +626,49 @@ export const moderateStreamParticipant = async ({
       await call.muteUsers({ user_ids: [targetUserId], audio: true })
       return { synced: true, action }
     case 'mute-all':
-      await call.muteUsers({ mute_all_users: true, audio: true })
-      return { synced: true, action }
+      if (normalizedTargetIds.length > 0) {
+        // Mute only non-host participants so the host retains control of their own mic
+        await call.muteUsers({ user_ids: normalizedTargetIds, audio: true })
+        if (typeof call.updateUserPermissions === 'function') {
+          await Promise.all(
+            normalizedTargetIds.map((uid) =>
+              call.updateUserPermissions({
+                user_id: uid,
+                revoke_permissions: ['send-audio']
+              })
+            )
+          )
+        }
+      } else {
+        await call.muteUsers({ mute_all_users: true, audio: true })
+      }
+      return { synced: true, action, lockedCount: normalizedTargetIds.length }
+    case 'unlock-all':
+      if (normalizedTargetIds.length > 0 && typeof call.updateUserPermissions === 'function') {
+        await Promise.all(
+          normalizedTargetIds.map((uid) =>
+            call.updateUserPermissions({
+              user_id: uid,
+              grant_permissions: ['send-audio']
+            })
+          )
+        )
+      }
+      return { synced: true, action, unlockedCount: normalizedTargetIds.length }
+    case 'grant-screenshare':
+      if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      await call.updateUserPermissions({
+        user_id: targetUserId,
+        grant_permissions: ['screenshare']
+      })
+      return { synced: true, action, targetUserId }
+    case 'revoke-screenshare':
+      if (!targetUserId) return { synced: false, reason: 'MISSING_TARGET_USER' }
+      await call.updateUserPermissions({
+        user_id: targetUserId,
+        revoke_permissions: ['screenshare']
+      })
+      return { synced: true, action, targetUserId }
     case 'end':
       await call.end()
       return { synced: true, action }

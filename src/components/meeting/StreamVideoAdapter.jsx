@@ -8,6 +8,7 @@ import {
 import { AlertTriangle } from 'lucide-react'
 import MeetingRoomView from './MeetingRoomView'
 import { requestStreamCallSession } from '../../services/streamClient'
+import { getAuthHeaders } from '../../utils/authHeaders'
 import {
   STREAM_CALL_TYPE,
   getCameraErrorMessage,
@@ -23,12 +24,12 @@ import {
 } from './streamVideoAdapterUtils'
 import {
   STREAM_PERMISSIONS,
-  requestStreamPermissions,
-  approveStreamPermissionRequest,
-  revokeStreamPermissions,
   createPermissionRequestStore
 } from './streamPermissionUtils'
 import StreamPermissionControls from './StreamPermissionControls'
+
+const SCREEN_SHARE_API_BASE =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) || 'http://localhost:5000'
 
 export {
   STREAM_CALL_TYPE,
@@ -110,8 +111,9 @@ export function StreamVideoInner({
   const [camInitializing, setCamInitializing] = useState(false)
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState([])
   const [approvedParticipants, setApprovedParticipants] = useState([])
-  const [pendingSelfRequests, setPendingSelfRequests] = useState([])
-  const [deniedPermissions, setDeniedPermissions] = useState([])
+  const [screenShareStatus, setScreenShareStatus] = useState('none')
+  const [showScreenShareConfirm, setShowScreenShareConfirm] = useState(false)
+  const [screenShareRequestLoading, setScreenShareRequestLoading] = useState(false)
   const permissionStoreRef = useRef(null)
   if (!permissionStoreRef.current) {
     permissionStoreRef.current = createPermissionRequestStore()
@@ -129,21 +131,6 @@ export function StreamVideoInner({
   )
 
   const canModerate = checkOwnCapability(OwnCapability?.UPDATE_CALL_PERMISSIONS || 'update-call-permissions')
-  const canSendAudio = checkOwnCapability(OwnCapability?.SEND_AUDIO || 'send-audio')
-  const canSendVideo = checkOwnCapability(OwnCapability?.SEND_VIDEO || 'send-video')
-  const canScreenShare = checkOwnCapability(OwnCapability?.SCREENSHARE || 'screenshare')
-
-  // Automatically clear pending/denied flags once Stream actually grants the capability
-  useEffect(() => {
-    const grantedMap = {
-      [STREAM_PERMISSIONS.SEND_AUDIO]: canSendAudio,
-      [STREAM_PERMISSIONS.SEND_VIDEO]: canSendVideo,
-      [STREAM_PERMISSIONS.SCREENSHARE]: canScreenShare
-    }
-
-    setPendingSelfRequests((prev) => prev.filter((p) => !grantedMap[p]))
-    setDeniedPermissions((prev) => prev.filter((p) => !grantedMap[p]))
-  }, [canSendAudio, canSendVideo, canScreenShare])
 
   // Host role calculations
   const originalHostId = meetingData?.host_id || meetingData?.hostId
@@ -257,176 +244,219 @@ export function StreamVideoInner({
     }
   }, [call, getOrCreatePhysicalTrack, releasePhysicalCameraIfUnneeded])
 
-  // Subscribe to Stream permission requests and permission updates (cleanup on unmount)
+  // Hydrate server-authoritative screen-share approval state on mount / meeting change
+  const meetingCode = meetingData?.meeting_code || meetingData?.meetingCode || ''
   useEffect(() => {
-    if (!call || typeof call.on !== 'function') return undefined
+    if (!meetingCode) return undefined
+    let active = true
 
-    const handlePermissionRequest = (event) => {
-      const store = permissionStoreRef.current
-      if (!store) return
-      const added = store.add(event)
-      if (!added) return
-      if (isMountedRef.current) {
-        setPendingPermissionRequests(store.list())
-      }
-      if (canModerate && event?.user?.name) {
-        const labels = added.permissions.join(', ')
-        showToast?.(`${event.user.name} requested permission: ${labels}`, 'info')
+    const fetchScreenShareStatus = async () => {
+      try {
+        const res = await fetch(
+          `${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/status/${encodeURIComponent(meetingCode)}`,
+          { headers: getAuthHeaders(), credentials: 'include' }
+        )
+        if (!res.ok) return
+        const data = await res.json()
+        if (!active || !isMountedRef.current) return
+        if (data?.isHost) {
+          setPendingPermissionRequests(Array.isArray(data.pendingRequests) ? data.pendingRequests : [])
+          setApprovedParticipants(Array.isArray(data.approvedParticipants) ? data.approvedParticipants : [])
+        } else {
+          setScreenShareStatus(data?.myStatus || 'none')
+        }
+      } catch {}
+    }
+
+    fetchScreenShareStatus()
+    return () => {
+      active = false
+    }
+  }, [meetingCode, isHost])
+
+  // Real-time Socket.IO listeners for backend-verified screen-share approval workflow
+  useEffect(() => {
+    const currentSocket = socket?.current
+    if (!currentSocket) return undefined
+
+    const handleScreenShareCreated = (record) => {
+      if (!record || !isMountedRef.current) return
+      if (isHost || canModerate) {
+        setPendingPermissionRequests((prev) => {
+          const exists = prev.some((r) => r.userId === record.userId)
+          return exists ? prev.map((r) => (r.userId === record.userId ? record : r)) : [...prev, record]
+        })
+        showToast?.(`${record.userName || 'A participant'} requested to share their screen.`, 'info')
       }
     }
 
-    const handlePermissionsUpdated = (event) => {
-      const targetUserId = event?.user?.id || event?.userId
-      const isMe = targetUserId && user?.id && String(targetUserId) === String(user.id)
-      if (!isMe) return
+    const handleScreenShareUpdated = (record) => {
+      if (!record || !isMountedRef.current) return
+      const isMe = user?.id && String(record.userId) === String(user.id)
 
-      const revoked = Array.isArray(event?.revoked_permissions) ? event.revoked_permissions : []
-      if (revoked.length > 0 && isMountedRef.current) {
-        setDeniedPermissions((prev) => Array.from(new Set([...prev, ...revoked])))
-        if (revoked.includes(STREAM_PERMISSIONS.SEND_AUDIO)) {
-          setMicActive(false)
-          call.microphone?.disable?.().catch(() => {})
+      if (isHost || canModerate) {
+        if (record.status === 'pending') {
+          setPendingPermissionRequests((prev) =>
+            prev.some((r) => r.userId === record.userId)
+              ? prev.map((r) => (r.userId === record.userId ? record : r))
+              : [...prev, record]
+          )
+        } else {
+          setPendingPermissionRequests((prev) => prev.filter((r) => r.userId !== record.userId))
         }
-        if (revoked.includes(STREAM_PERMISSIONS.SEND_VIDEO)) {
-          setCamActive(false)
-          meetingCamActiveRef.current = false
-          call.camera?.disable?.().catch(() => {})
-          releasePhysicalCameraIfUnneeded()
+
+        if (record.status === 'approved') {
+          setApprovedParticipants((prev) =>
+            prev.some((p) => p.userId === record.userId)
+              ? prev.map((p) => (p.userId === record.userId ? record : p))
+              : [...prev, record]
+          )
+        } else {
+          setApprovedParticipants((prev) => prev.filter((p) => p.userId !== record.userId))
         }
-        if (revoked.includes(STREAM_PERMISSIONS.SCREENSHARE)) {
+      }
+
+      if (isMe) {
+        setScreenShareStatus(record.status || 'none')
+        if (record.status === 'approved') {
+          showToast?.('Host approved your screen-sharing request! Click Share Screen to start.', 'success')
+        } else if (record.status === 'rejected') {
+          showToast?.('Host rejected your screen-sharing request.', 'info')
+        } else if (record.status === 'expired') {
+          showToast?.('Your screen-sharing request expired.', 'info')
+        } else if (record.status === 'revoked') {
           setSharingActive(false)
-          call.screenShare?.disable?.().catch(() => {})
+          call?.screenShare?.disable?.().catch(() => {})
+          showToast?.('Screen-sharing permission was revoked.', 'info')
         }
       }
     }
 
-    const unsubscribeReq = call.on('call.permission_request', handlePermissionRequest)
-    const unsubscribeUpd = call.on('call.permissions_updated', handlePermissionsUpdated)
+    currentSocket.on('screen_share_request_created', handleScreenShareCreated)
+    currentSocket.on('screen_share_request_updated', handleScreenShareUpdated)
 
     return () => {
-      if (typeof unsubscribeReq === 'function') {
-        unsubscribeReq()
-      } else if (typeof call.off === 'function') {
-        call.off('call.permission_request', handlePermissionRequest)
-      }
-      if (typeof unsubscribeUpd === 'function') {
-        unsubscribeUpd()
-      } else if (typeof call.off === 'function') {
-        call.off('call.permissions_updated', handlePermissionsUpdated)
-      }
-      permissionStoreRef.current?.clear()
-      if (isMountedRef.current) {
-        setPendingPermissionRequests([])
-        setApprovedParticipants([])
-        setPendingSelfRequests([])
-        setDeniedPermissions([])
-      }
+      currentSocket.off('screen_share_request_created', handleScreenShareCreated)
+      currentSocket.off('screen_share_request_updated', handleScreenShareUpdated)
     }
-  }, [call, canModerate, showToast, user?.id, releasePhysicalCameraIfUnneeded])
+  }, [socket, socketReady, isHost, canModerate, user?.id, call, showToast])
 
-  // Attendee granular permission request (deduplicates already-pending requests)
-  const handleRequestPermission = useCallback(
-    async (permission) => {
-      if (!call || !permission) return
-      if (pendingSelfRequests.includes(permission)) return
-      try {
-        await requestStreamPermissions({ call, permissions: [permission] })
-        if (isMountedRef.current) {
-          setDeniedPermissions((prev) => prev.filter((p) => p !== permission))
-          setPendingSelfRequests((prev) => (prev.includes(permission) ? prev : [...prev, permission]))
+  // Attendee sends screen-sharing request via backend API (never starts sharing directly)
+  const handleConfirmSendScreenShareRequest = useCallback(async () => {
+    if (!meetingCode || screenShareRequestLoading) return
+    setScreenShareRequestLoading(true)
+    try {
+      const res = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        credentials: 'include',
+        body: JSON.stringify({ meetingCode })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        if (data?.code === 'DUPLICATE_REQUEST') {
+          setScreenShareStatus('pending')
+          setShowScreenShareConfirm(false)
+          showToast?.('You already have a pending screen-sharing request.', 'info')
+          return
         }
-        showToast?.(`Requested ${permission} permission.`, 'info')
-      } catch (err) {
-        showToast?.(err?.message || 'Failed to request permission.', 'error')
+        throw new Error(data?.message || 'Failed to send screen-sharing request.')
       }
-    },
-    [call, pendingSelfRequests, showToast]
-  )
+      if (isMountedRef.current) {
+        setScreenShareStatus(data?.status || 'pending')
+        setShowScreenShareConfirm(false)
+      }
+      showToast?.('Screen-sharing request sent to host.', 'info')
+    } catch (err) {
+      showToast?.(err?.message || 'Failed to send screen-sharing request.', 'error')
+    } finally {
+      if (isMountedRef.current) setScreenShareRequestLoading(false)
+    }
+  }, [meetingCode, screenShareRequestLoading, showToast])
 
-  const handleCancelPermissionRequest = useCallback(
-    (permission) => {
-      setPendingSelfRequests((prev) => (permission ? prev.filter((p) => p !== permission) : []))
-      showToast?.('Permission request cleared.', 'info')
-    },
-    [showToast]
-  )
+  const handleCancelPermissionRequest = useCallback(async () => {
+    if (!meetingCode) return
+    try {
+      const res = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        credentials: 'include',
+        body: JSON.stringify({ meetingCode })
+      })
+      if (res.ok && isMountedRef.current) {
+        setScreenShareStatus('cancelled')
+        showToast?.('Screen-sharing request cancelled.', 'info')
+      }
+    } catch {
+      showToast?.('Failed to cancel screen-sharing request.', 'error')
+    }
+  }, [meetingCode, showToast])
 
-  // Host approves ONLY the permissions actually requested
+  // Host approves screen-sharing request via backend (server verifies host + grants Stream permission)
   const handleApprovePermission = useCallback(
-    async (targetUserId, requestedPermissions) => {
-      if (!call || !canModerate) return
+    async (targetUserId) => {
+      if (!meetingCode || !(isHost || canModerate)) return
       try {
-        const result = await approveStreamPermissionRequest({
-          call,
-          userId: targetUserId,
-          permissions: requestedPermissions
+        const res = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({ meetingCode, targetUserId })
         })
-        const entry = permissionStoreRef.current?.get(targetUserId)
-        permissionStoreRef.current?.remove(targetUserId)
-        if (isMountedRef.current) {
-          setPendingPermissionRequests(permissionStoreRef.current.list())
-          setApprovedParticipants((prev) => {
-            const existing = prev.find((p) => p.userId === targetUserId)
-            if (existing) {
-              const merged = Array.from(new Set([...existing.permissions, ...result.permissions]))
-              return prev.map((p) => (p.userId === targetUserId ? { ...p, permissions: merged } : p))
-            }
-            return [
-              ...prev,
-              {
-                userId: targetUserId,
-                name: entry?.user?.name || targetUserId,
-                permissions: result.permissions
-              }
-            ]
-          })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data?.message || 'Failed to approve screen-sharing request.')
         }
-        showToast?.('Permission request approved.', 'success')
+        showToast?.('Screen-sharing request approved.', 'success')
       } catch (err) {
-        showToast?.(err?.message || 'Failed to approve permission request.', 'error')
+        showToast?.(err?.message || 'Failed to approve screen-sharing request.', 'error')
       }
     },
-    [call, canModerate, showToast]
+    [meetingCode, isHost, canModerate, showToast]
   )
 
   const handleRejectPermission = useCallback(
-    (targetUserId) => {
-      if (!canModerate) return
-      permissionStoreRef.current?.remove(targetUserId)
-      if (isMountedRef.current) {
-        setPendingPermissionRequests(permissionStoreRef.current.list())
+    async (targetUserId) => {
+      if (!meetingCode || !(isHost || canModerate)) return
+      try {
+        const res = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/reject`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({ meetingCode, targetUserId })
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data?.message || 'Failed to reject screen-sharing request.')
+        }
+        showToast?.('Screen-sharing request rejected.', 'info')
+      } catch (err) {
+        showToast?.(err?.message || 'Failed to reject screen-sharing request.', 'error')
       }
-      showToast?.('Permission request rejected.', 'info')
     },
-    [canModerate, showToast]
+    [meetingCode, isHost, canModerate, showToast]
   )
 
   const handleRevokePermission = useCallback(
-    async (targetUserId, permissionsToRevoke) => {
-      if (!call || !canModerate) return
+    async (targetUserId) => {
+      if (!meetingCode || !(isHost || canModerate)) return
       try {
-        const result = await revokeStreamPermissions({
-          call,
-          userId: targetUserId,
-          permissions: permissionsToRevoke
+        const res = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/revoke`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({ meetingCode, targetUserId })
         })
-        if (isMountedRef.current) {
-          setApprovedParticipants((prev) =>
-            prev
-              .map((p) =>
-                p.userId === targetUserId
-                  ? { ...p, permissions: p.permissions.filter((perm) => !result.permissions.includes(perm)) }
-                  : p
-              )
-              .filter((p) => p.permissions.length > 0)
-          )
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data?.message || 'Failed to revoke screen-sharing permission.')
         }
-        showToast?.('Participant permission revoked.', 'info')
+        showToast?.('Screen-sharing permission revoked.', 'info')
       } catch (err) {
-        showToast?.(err?.message || 'Failed to revoke permission.', 'error')
+        showToast?.(err?.message || 'Failed to revoke screen-sharing permission.', 'error')
       }
     },
-    [call, canModerate, showToast]
+    [meetingCode, isHost, canModerate, showToast]
   )
 
   // Keep micActive aligned with Stream's authoritative microphone state
@@ -520,7 +550,7 @@ export function StreamVideoInner({
     }
   }, [callingState, meetingData?.meeting_id, activateMeeting, setMeetingData])
 
-  // Camera ON/OFF via Stream Virtual Device, gated on SEND_VIDEO capability
+  // Camera ON/OFF via Stream Virtual Device (independent — no host approval required)
   const handleToggleCam = useCallback(async () => {
     if (!call?.camera || camActionInFlightRef.current) return
     camActionInFlightRef.current = true
@@ -536,14 +566,6 @@ export function StreamVideoInner({
         releasePhysicalCameraIfUnneeded()
         showToast?.('Camera turned off', 'info')
       } else {
-        const canSendVideo = hasStreamCapability(call, OwnCapability?.SEND_VIDEO || 'send-video')
-        if (!canSendVideo) {
-          const msg = 'You do not have permission to turn on your camera in this meeting.'
-          if (isMountedRef.current) setCamError(msg)
-          showToast?.(msg, 'error')
-          return
-        }
-
         if (isMountedRef.current) setCamInitializing(true)
 
         if (!virtualDeviceHandleRef.current) {
@@ -604,28 +626,84 @@ export function StreamVideoInner({
     }
   }, [call, micActive, isHost, meetingData?.mute_all_enabled, showToast])
 
-  // Screen Share ON/OFF
-  const handleToggleShare = useCallback(async () => {
+  // Screen Share ON/OFF — Host shares directly; participants require backend-verified host approval
+  const startScreenShareVerified = useCallback(async () => {
     if (!call?.screenShare || shareActionInFlightRef.current) return
     shareActionInFlightRef.current = true
     try {
-      const nextState = !sharingActive
-      if (nextState) {
-        await call.screenShare.enable()
-        if (isMountedRef.current) setSharingActive(true)
-        showToast?.('Screen sharing started', 'info')
-      } else {
-        await call.screenShare.disable()
-        if (isMountedRef.current) setSharingActive(false)
-        showToast?.('Screen sharing stopped', 'info')
+      if (!isHost && meetingCode) {
+        const verifyRes = await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({ meetingCode })
+        })
+        if (!verifyRes.ok) {
+          if (isMountedRef.current) {
+            setScreenShareStatus('none')
+            setShowScreenShareConfirm(true)
+          }
+          showToast?.('Host approval is required before sharing your screen.', 'info')
+          return
+        }
       }
+
+      await call.screenShare.enable()
+      if (isMountedRef.current) setSharingActive(true)
+      showToast?.('Screen sharing started', 'info')
     } catch (err) {
-      console.error('[StreamVideoAdapter] Screen share toggle failed:', err)
-      showToast?.('Failed to toggle screen sharing.', 'error')
+      console.error('[StreamVideoAdapter] Screen share start failed:', err)
+      showToast?.('Failed to start screen sharing.', 'error')
     } finally {
       shareActionInFlightRef.current = false
     }
-  }, [call, sharingActive, showToast])
+  }, [call, isHost, meetingCode, showToast])
+
+  const handleToggleShare = useCallback(async () => {
+    if (!call?.screenShare || shareActionInFlightRef.current) return
+
+    if (sharingActive) {
+      shareActionInFlightRef.current = true
+      try {
+        await call.screenShare.disable()
+        if (isMountedRef.current) setSharingActive(false)
+        if (!isHost && meetingCode) {
+          await fetch(`${SCREEN_SHARE_API_BASE}/api/meetings/security/screen-share/revoke`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            credentials: 'include',
+            body: JSON.stringify({ meetingCode })
+          }).catch(() => {})
+          if (isMountedRef.current) setScreenShareStatus('revoked')
+        }
+        showToast?.('Screen sharing stopped', 'info')
+      } catch (err) {
+        console.error('[StreamVideoAdapter] Screen share stop failed:', err)
+        showToast?.('Failed to stop screen sharing.', 'error')
+      } finally {
+        shareActionInFlightRef.current = false
+      }
+      return
+    }
+
+    // Host can share directly; participants must request approval first
+    if (isHost) {
+      await startScreenShareVerified()
+      return
+    }
+
+    if (screenShareStatus === 'approved') {
+      await startScreenShareVerified()
+      return
+    }
+
+    if (screenShareStatus === 'pending') {
+      showToast?.('Your screen-sharing request is awaiting host approval.', 'info')
+      return
+    }
+
+    setShowScreenShareConfirm(true)
+  }, [call, sharingActive, isHost, meetingCode, screenShareStatus, startScreenShareVerified, showToast])
 
   // Normalized participants matching MeetingRoomView contract
   const localParticipant = useMemo(
@@ -778,16 +856,16 @@ export function StreamVideoInner({
       />
       <div className="fixed bottom-24 right-4 z-40 pointer-events-auto">
         <StreamPermissionControls
-          canModerate={canModerate}
-          canSendAudio={canSendAudio}
-          canSendVideo={canSendVideo}
-          canScreenShare={canScreenShare}
-          pendingSelfRequests={pendingSelfRequests}
-          deniedPermissions={deniedPermissions}
+          canModerate={isHost || canModerate}
+          screenShareStatus={screenShareStatus}
+          showScreenShareConfirm={showScreenShareConfirm}
+          screenShareRequestLoading={screenShareRequestLoading}
           pendingHostRequests={pendingPermissionRequests}
           approvedParticipants={approvedParticipants}
-          onRequestPermission={handleRequestPermission}
+          onConfirmSendScreenShareRequest={handleConfirmSendScreenShareRequest}
+          onDismissScreenShareConfirm={() => setShowScreenShareConfirm(false)}
           onCancelSelfRequest={handleCancelPermissionRequest}
+          onStartApprovedScreenShare={startScreenShareVerified}
           onApproveRequest={handleApprovePermission}
           onRejectRequest={handleRejectPermission}
           onRevokePermission={handleRevokePermission}
