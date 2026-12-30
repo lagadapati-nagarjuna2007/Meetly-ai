@@ -478,12 +478,15 @@ export const authorizeStreamCallSession = async ({
 
 /**
  * Adds or updates a member on a Stream call (server-managed call membership).
+ * Ensures the Stream user record exists via `upsertUsers` before enrolling.
  */
 export const addStreamCallMember = async ({
   callId,
   userId,
   role = 'call_member',
   callType = STREAM_CALL_TYPE,
+  name = null,
+  image = null,
   options = {}
 }) => {
   const normalizedUserId = normalizeStreamUserId(userId)
@@ -491,6 +494,17 @@ export const addStreamCallMember = async ({
     return { synced: false, reason: 'MISSING_CALL_ID' }
   }
   const client = options.client || getStreamClient(options)
+
+  // Stream requires the user record to exist before updateCallMembers can succeed
+  const userPayload = { id: normalizedUserId }
+  if (typeof name === 'string' && name.trim()) {
+    userPayload.name = name.trim()
+  }
+  if (typeof image === 'string' && image.trim()) {
+    userPayload.image = image.trim()
+  }
+  await upsertStreamUser(userPayload, { client })
+
   const call = client.video.call(callType, callId.trim())
   await call.updateCallMembers({
     update_members: [{ user_id: normalizedUserId, role }]

@@ -175,12 +175,25 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
 
   it('4. POST /api/stream/session ignores spoofed isHost/role, gates getOrCreate to hosts, adds call member, and issues standard user JWT', async () => {
     let getOrCreateCalls = 0
+    const callOrder = []
+    const upsertedUsers = []
     const memberOps = []
     const mockClient = {
+      upsertUsers: async (users) => {
+        callOrder.push('upsertUsers')
+        upsertedUsers.push(...users)
+        return { users: {} }
+      },
       video: {
         call: () => ({
-          getOrCreate: async () => { getOrCreateCalls += 1 },
-          updateCallMembers: async (req) => { memberOps.push(req) }
+          getOrCreate: async () => {
+            callOrder.push('getOrCreate')
+            getOrCreateCalls += 1
+          },
+          updateCallMembers: async (req) => {
+            callOrder.push('updateCallMembers')
+            memberOps.push(req)
+          }
         })
       }
     }
@@ -208,18 +221,24 @@ describe('Meetly AI — Phase 4: Stream Workflow, Auth, Permissions & Moderation
     assert.equal(attendeeRes.body.canCreateCall, false)
     assert.equal(attendeeRes.body.tokenType, 'user')
     assert.equal(getOrCreateCalls, 0)
+    assert.deepEqual(callOrder, ['upsertUsers', 'updateCallMembers'])
+    assert.deepEqual(upsertedUsers, [{ id: 'user-uuid-0002' }])
     assert.deepEqual(memberOps, [{ update_members: [{ user_id: 'user-uuid-0002', role: 'call_member' }] }])
 
     const decoded = jwt.verify(attendeeRes.body.token, TEST_SECRET)
     assert.equal(decoded.user_id, 'user-uuid-0002')
     assert.equal(decoded.call_cids, undefined)
 
+    callOrder.length = 0
+    upsertedUsers.length = 0
     const hostRes = makeMockRes()
     await handler({ user: { id: 'host-uuid-0001' }, body: { meetingId: baseMeeting.meeting_id } }, hostRes)
     assert.equal(hostRes.statusCode, 200)
     assert.equal(hostRes.body.role, 'host')
     assert.equal(hostRes.body.canCreateCall, true)
     assert.equal(getOrCreateCalls, 1)
+    assert.deepEqual(callOrder, ['upsertUsers', 'getOrCreate'])
+    assert.deepEqual(upsertedUsers, [{ id: 'host-uuid-0001' }])
   })
 
   it('5. Request-to-speak and host approval enforce granular permissions', async () => {

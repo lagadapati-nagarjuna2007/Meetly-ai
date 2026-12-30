@@ -51,6 +51,7 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
   it('2. Server-managed call membership add/remove works and kick/block remove membership first', async () => {
     const ops = []
     const client = {
+      upsertUsers: async (users) => ops.push(['upsertUsers', users]),
       video: {
         call: (type, id) => ({
           updateCallMembers: async (req) => ops.push(['updateCallMembers', type, id, req]),
@@ -63,8 +64,9 @@ describe('Meetly AI — Phase 5: Token Security, Call Membership, Permissions UI
     await addStreamCallMember({ callId: 'room-1', userId: 'u-admitted', role: 'call_member', options: { client } })
     await removeStreamCallMember({ callId: 'room-1', userId: 'u-admitted', options: { client } })
 
-    assert.deepEqual(ops[0], ['updateCallMembers', 'meetly_meeting', 'room-1', { update_members: [{ user_id: 'u-admitted', role: 'call_member' }] }])
-    assert.deepEqual(ops[1], ['updateCallMembers', 'meetly_meeting', 'room-1', { remove_members: ['u-admitted'] }])
+    assert.deepEqual(ops[0], ['upsertUsers', [{ id: 'u-admitted' }]])
+    assert.deepEqual(ops[1], ['updateCallMembers', 'meetly_meeting', 'room-1', { update_members: [{ user_id: 'u-admitted', role: 'call_member' }] }])
+    assert.deepEqual(ops[2], ['updateCallMembers', 'meetly_meeting', 'room-1', { remove_members: ['u-admitted'] }])
 
     ops.length = 0
     await moderateStreamParticipant({ callId: 'room-1', action: 'kick', targetUserId: 'u-bad', options: { client } })

@@ -12,14 +12,24 @@ import { formatDuration, calculateAttendancePercentage } from '../utils/duration
 import {
   isStreamConfigured,
   deriveStreamCallId,
+  upsertStreamUser,
   addStreamCallMember,
   getStreamClient,
   moderateStreamParticipant,
   STREAM_CALL_TYPE
 } from '../config/streamVideo.js'
 
-const defaultCreateHostCall = async ({ callId, hostUserId }) => {
-  const client = getStreamClient()
+export const defaultCreateHostCall = async ({ callId, hostUserId, hostName = null, options = {} }) => {
+  const client = options.client || getStreamClient(options)
+  const upsertUser = options.upsertUser || upsertStreamUser
+
+  // Ensure the host user record exists in Stream before creating a call with them as a member
+  const userPayload = { id: hostUserId }
+  if (typeof hostName === 'string' && hostName.trim()) {
+    userPayload.name = hostName.trim()
+  }
+  await upsertUser(userPayload, { client })
+
   const call = client.video.call(STREAM_CALL_TYPE, callId)
   if (typeof call.getOrCreate === 'function') {
     await call.getOrCreate({

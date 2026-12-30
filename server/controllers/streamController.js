@@ -12,6 +12,7 @@ import {
   generateStreamUserToken,
   normalizeStreamUserId,
   authorizeStreamCallSession,
+  upsertStreamUser,
   addStreamCallMember,
   STREAM_CALL_TYPE
 } from '../config/streamVideo.js'
@@ -73,6 +74,7 @@ export const createStreamSessionHandler = ({
   getConfig = getStreamConfig,
   getClient = getStreamClient,
   authorizeSession = authorizeStreamCallSession,
+  upsertUser = upsertStreamUser,
   addCallMember = addStreamCallMember,
   generateUserToken = generateStreamUserToken
 } = {}) => {
@@ -127,6 +129,7 @@ export const createStreamSessionHandler = ({
       // Only the backend-verified active host may create/initialize the Stream call.
       if (authResult.canCreateCall) {
         try {
+          await upsertUser({ id: userId }, { client })
           const call = client.video.call(callType, authResult.callId)
           if (typeof call.getOrCreate === 'function') {
             await call.getOrCreate({
