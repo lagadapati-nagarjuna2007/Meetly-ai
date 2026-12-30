@@ -27,6 +27,7 @@ import {
   revokeStreamPermissions,
   createPermissionRequestStore
 } from './streamPermissionUtils'
+import StreamPermissionControls from './StreamPermissionControls'
 
 export {
   STREAM_CALL_TYPE,
@@ -84,10 +85,11 @@ export function StreamVideoInner({
   isIntentionalLeaveRef,
   dbParticipants = []
 }) {
-  const { useCallCallingState, useLocalParticipant, useRemoteParticipants } = useCallStateHooks()
+  const { useCallCallingState, useLocalParticipant, useRemoteParticipants, useOwnCapabilities } = useCallStateHooks()
   const callingState = useCallCallingState()
   const rawLocalParticipant = useLocalParticipant()
   const rawRemoteParticipants = useRemoteParticipants()
+  const ownCapabilities = typeof useOwnCapabilities === 'function' ? useOwnCapabilities() : null
 
   const isMountedRef = useRef(true)
   const isLeavingRef = useRef(false)
@@ -104,11 +106,41 @@ export function StreamVideoInner({
   const [camError, setCamError] = useState(null)
   const [camInitializing, setCamInitializing] = useState(false)
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState([])
-  const [pendingSelfRequest, setPendingSelfRequest] = useState(null)
+  const [approvedParticipants, setApprovedParticipants] = useState([])
+  const [pendingSelfRequests, setPendingSelfRequests] = useState([])
+  const [deniedPermissions, setDeniedPermissions] = useState([])
   const permissionStoreRef = useRef(null)
   if (!permissionStoreRef.current) {
     permissionStoreRef.current = createPermissionRequestStore()
   }
+
+  // Derive actual Stream capabilities (never rely on conflicting local booleans)
+  const checkOwnCapability = useCallback(
+    (cap) => {
+      if (Array.isArray(ownCapabilities)) {
+        return ownCapabilities.includes(cap)
+      }
+      return hasStreamCapability(call, cap)
+    },
+    [ownCapabilities, call]
+  )
+
+  const canModerate = checkOwnCapability(OwnCapability?.UPDATE_CALL_PERMISSIONS || 'update-call-permissions')
+  const canSendAudio = checkOwnCapability(OwnCapability?.SEND_AUDIO || 'send-audio')
+  const canSendVideo = checkOwnCapability(OwnCapability?.SEND_VIDEO || 'send-video')
+  const canScreenShare = checkOwnCapability(OwnCapability?.SCREENSHARE || 'screenshare')
+
+  // Automatically clear pending/denied flags once Stream actually grants the capability
+  useEffect(() => {
+    const grantedMap = {
+      [STREAM_PERMISSIONS.SEND_AUDIO]: canSendAudio,
+      [STREAM_PERMISSIONS.SEND_VIDEO]: canSendVideo,
+      [STREAM_PERMISSIONS.SCREENSHARE]: canScreenShare
+    }
+
+    setPendingSelfRequests((prev) => prev.filter((p) => !grantedMap[p]))
+    setDeniedPermissions((prev) => prev.filter((p) => !grantedMap[p]))
+  }, [canSendAudio, canSendVideo, canScreenShare])
 
   // Host role calculations (matches RealtimeKitAdapter)
   const originalHostId = meetingData?.host_id || meetingData?.hostId
@@ -222,105 +254,177 @@ export function StreamVideoInner({
     }
   }, [call, getOrCreatePhysicalTrack, releasePhysicalCameraIfUnneeded])
 
-  // Subscribe to Stream permission requests (hosts approve/reject/revoke granularly)
+  // Subscribe to Stream permission requests and permission updates (cleanup on unmount)
   useEffect(() => {
     if (!call || typeof call.on !== 'function') return undefined
 
     const handlePermissionRequest = (event) => {
       const store = permissionStoreRef.current
       if (!store) return
-      store.add(event)
+      const added = store.add(event)
+      if (!added) return
       if (isMountedRef.current) {
         setPendingPermissionRequests(store.list())
       }
-      if (isHost && event?.user?.name) {
-        const labels = (event.permissions || []).join(', ')
+      if (canModerate && event?.user?.name) {
+        const labels = added.permissions.join(', ')
         showToast?.(`${event.user.name} requested permission: ${labels}`, 'info')
       }
     }
 
-    const unsubscribe = call.on('call.permission_request', handlePermissionRequest)
+    const handlePermissionsUpdated = (event) => {
+      const targetUserId = event?.user?.id || event?.userId
+      const isMe = targetUserId && user?.id && String(targetUserId) === String(user.id)
+      if (!isMe) return
+
+      const revoked = Array.isArray(event?.revoked_permissions) ? event.revoked_permissions : []
+      if (revoked.length > 0 && isMountedRef.current) {
+        setDeniedPermissions((prev) => Array.from(new Set([...prev, ...revoked])))
+        if (revoked.includes(STREAM_PERMISSIONS.SEND_AUDIO)) {
+          setMicActive(false)
+          call.microphone?.disable?.().catch(() => {})
+        }
+        if (revoked.includes(STREAM_PERMISSIONS.SEND_VIDEO)) {
+          setCamActive(false)
+          meetingCamActiveRef.current = false
+          call.camera?.disable?.().catch(() => {})
+          releasePhysicalCameraIfUnneeded()
+        }
+        if (revoked.includes(STREAM_PERMISSIONS.SCREENSHARE)) {
+          setSharingActive(false)
+          call.screenShare?.disable?.().catch(() => {})
+        }
+      }
+    }
+
+    const unsubscribeReq = call.on('call.permission_request', handlePermissionRequest)
+    const unsubscribeUpd = call.on('call.permissions_updated', handlePermissionsUpdated)
 
     return () => {
-      if (typeof unsubscribe === 'function') {
-        unsubscribe()
+      if (typeof unsubscribeReq === 'function') {
+        unsubscribeReq()
       } else if (typeof call.off === 'function') {
         call.off('call.permission_request', handlePermissionRequest)
       }
+      if (typeof unsubscribeUpd === 'function') {
+        unsubscribeUpd()
+      } else if (typeof call.off === 'function') {
+        call.off('call.permissions_updated', handlePermissionsUpdated)
+      }
       permissionStoreRef.current?.clear()
+      if (isMountedRef.current) {
+        setPendingPermissionRequests([])
+        setApprovedParticipants([])
+        setPendingSelfRequests([])
+        setDeniedPermissions([])
+      }
     }
-  }, [call, isHost, showToast])
+  }, [call, canModerate, showToast, user?.id, releasePhysicalCameraIfUnneeded])
 
-  // Attendee request-to-speak (mic only — never auto-requests camera or screen share)
-  const handleRequestSpeak = useCallback(async () => {
-    if (!call) return
-    try {
-      await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_AUDIO] })
-      if (isMountedRef.current) setPendingSelfRequest([STREAM_PERMISSIONS.SEND_AUDIO])
-      showToast?.('Requested permission to speak.', 'info')
-    } catch (err) {
-      showToast?.(err?.message || 'Failed to request microphone permission.', 'error')
-    }
-  }, [call, showToast])
+  // Attendee granular permission request (deduplicates already-pending requests)
+  const handleRequestPermission = useCallback(
+    async (permission) => {
+      if (!call || !permission) return
+      if (pendingSelfRequests.includes(permission)) return
+      try {
+        await requestStreamPermissions({ call, permissions: [permission] })
+        if (isMountedRef.current) {
+          setDeniedPermissions((prev) => prev.filter((p) => p !== permission))
+          setPendingSelfRequests((prev) => (prev.includes(permission) ? prev : [...prev, permission]))
+        }
+        showToast?.(`Requested ${permission} permission.`, 'info')
+      } catch (err) {
+        showToast?.(err?.message || 'Failed to request permission.', 'error')
+      }
+    },
+    [call, pendingSelfRequests, showToast]
+  )
 
-  // Attendee separate video permission request
-  const handleRequestVideo = useCallback(async () => {
-    if (!call) return
-    try {
-      await requestStreamPermissions({ call, permissions: [STREAM_PERMISSIONS.SEND_VIDEO] })
-      if (isMountedRef.current) setPendingSelfRequest([STREAM_PERMISSIONS.SEND_VIDEO])
-      showToast?.('Requested permission to turn on camera.', 'info')
-    } catch (err) {
-      showToast?.(err?.message || 'Failed to request camera permission.', 'error')
-    }
-  }, [call, showToast])
-
-  const handleCancelPermissionRequest = useCallback(() => {
-    setPendingSelfRequest(null)
-    showToast?.('Permission request cleared.', 'info')
-  }, [showToast])
+  const handleCancelPermissionRequest = useCallback(
+    (permission) => {
+      setPendingSelfRequests((prev) => (permission ? prev.filter((p) => p !== permission) : []))
+      showToast?.('Permission request cleared.', 'info')
+    },
+    [showToast]
+  )
 
   // Host approves ONLY the permissions actually requested
-  const handleApprovePermission = useCallback(async (targetUserId, requestedPermissions) => {
-    if (!call || !isHost) return
-    try {
-      await approveStreamPermissionRequest({
-        call,
-        userId: targetUserId,
-        permissions: requestedPermissions
-      })
+  const handleApprovePermission = useCallback(
+    async (targetUserId, requestedPermissions) => {
+      if (!call || !canModerate) return
+      try {
+        const result = await approveStreamPermissionRequest({
+          call,
+          userId: targetUserId,
+          permissions: requestedPermissions
+        })
+        const entry = permissionStoreRef.current?.get(targetUserId)
+        permissionStoreRef.current?.remove(targetUserId)
+        if (isMountedRef.current) {
+          setPendingPermissionRequests(permissionStoreRef.current.list())
+          setApprovedParticipants((prev) => {
+            const existing = prev.find((p) => p.userId === targetUserId)
+            if (existing) {
+              const merged = Array.from(new Set([...existing.permissions, ...result.permissions]))
+              return prev.map((p) => (p.userId === targetUserId ? { ...p, permissions: merged } : p))
+            }
+            return [
+              ...prev,
+              {
+                userId: targetUserId,
+                name: entry?.user?.name || targetUserId,
+                permissions: result.permissions
+              }
+            ]
+          })
+        }
+        showToast?.('Permission request approved.', 'success')
+      } catch (err) {
+        showToast?.(err?.message || 'Failed to approve permission request.', 'error')
+      }
+    },
+    [call, canModerate, showToast]
+  )
+
+  const handleRejectPermission = useCallback(
+    (targetUserId) => {
+      if (!canModerate) return
       permissionStoreRef.current?.remove(targetUserId)
       if (isMountedRef.current) {
         setPendingPermissionRequests(permissionStoreRef.current.list())
       }
-      showToast?.('Permission request approved.', 'success')
-    } catch (err) {
-      showToast?.(err?.message || 'Failed to approve permission request.', 'error')
-    }
-  }, [call, isHost, showToast])
+      showToast?.('Permission request rejected.', 'info')
+    },
+    [canModerate, showToast]
+  )
 
-  const handleRejectPermission = useCallback((targetUserId) => {
-    if (!isHost) return
-    permissionStoreRef.current?.remove(targetUserId)
-    if (isMountedRef.current) {
-      setPendingPermissionRequests(permissionStoreRef.current.list())
-    }
-    showToast?.('Permission request rejected.', 'info')
-  }, [isHost, showToast])
-
-  const handleRevokePermission = useCallback(async (targetUserId, permissionsToRevoke) => {
-    if (!call || !isHost) return
-    try {
-      await revokeStreamPermissions({
-        call,
-        userId: targetUserId,
-        permissions: permissionsToRevoke
-      })
-      showToast?.('Participant permission revoked.', 'info')
-    } catch (err) {
-      showToast?.(err?.message || 'Failed to revoke permission.', 'error')
-    }
-  }, [call, isHost, showToast])
+  const handleRevokePermission = useCallback(
+    async (targetUserId, permissionsToRevoke) => {
+      if (!call || !canModerate) return
+      try {
+        const result = await revokeStreamPermissions({
+          call,
+          userId: targetUserId,
+          permissions: permissionsToRevoke
+        })
+        if (isMountedRef.current) {
+          setApprovedParticipants((prev) =>
+            prev
+              .map((p) =>
+                p.userId === targetUserId
+                  ? { ...p, permissions: p.permissions.filter((perm) => !result.permissions.includes(perm)) }
+                  : p
+              )
+              .filter((p) => p.permissions.length > 0)
+          )
+        }
+        showToast?.('Participant permission revoked.', 'info')
+      } catch (err) {
+        showToast?.(err?.message || 'Failed to revoke permission.', 'error')
+      }
+    },
+    [call, canModerate, showToast]
+  )
 
   // Activate meeting once Stream call reports joined
   useEffect(() => {
@@ -537,69 +641,88 @@ export function StreamVideoInner({
   }, [call, handleEndMeeting, isIntentionalLeaveRef, releasePhysicalCameraIfUnneeded])
 
   return (
-    <MeetingRoomView
-      room={call}
-      localParticipant={localParticipant}
-      participants={participants}
-      allParticipants={allParticipants}
-      tracks={tracks}
-      connectionState={connectionState}
-      isReconnecting={isReconnecting}
-      roomState={connectionState === 'connected' ? 'connected' : callingState || 'init'}
-      micActive={micActive}
-      camActive={camActive}
-      sharingActive={sharingActive}
-      camInitializing={camInitializing}
-      camError={camError}
-      onToggleMic={handleToggleMic}
-      onToggleCam={handleToggleCam}
-      onToggleShare={handleToggleShare}
-      getOrCreatePhysicalTrack={getOrCreatePhysicalTrack}
-      releasePhysicalCameraIfUnneeded={releasePhysicalCameraIfUnneeded}
-      attendanceNeedsCameraRef={attendanceNeedsCameraRef}
-      meetingCamActiveRef={meetingCamActiveRef}
-      physicalCameraStreamRef={cameraManagerRef.current.physicalCameraStreamRef}
-      meetingData={meetingData}
-      setMeetingData={setMeetingData}
-      isHost={isHost}
-      canManageMeeting={canManageMeeting}
-      canManageHostAssignment={canManageHostAssignment}
-      isOriginalHost={isOriginalHost}
-      isAssignedHost={isAssignedHost}
-      isActiveHost={isActiveHost}
-      handleLeave={handleAdapterLeave}
-      handleEndMeeting={handleAdapterEndMeeting}
-      handleDeleteMeeting={handleDeleteMeeting}
-      handleRename={handleRename}
-      handleCopyCode={handleCopyCode}
-      handleCopyLink={handleCopyLink}
-      lockMeeting={lockMeeting}
-      activateMeeting={activateMeeting}
-      showToast={showToast}
-      user={user}
-      attendanceConsent={attendanceConsent}
-      endMeeting={endMeeting}
-      expireMeeting={expireMeeting}
-      socket={socket}
-      socketReady={socketReady}
-      chatMessages={chatMessages}
-      setChatMessages={setChatMessages}
-      ephemeralChatMessages={ephemeralChatMessages}
-      setEphemeralChatMessages={setEphemeralChatMessages}
-      ephemeralChatPolicy={ephemeralChatPolicy}
-      setEphemeralChatPolicy={setEphemeralChatPolicy}
-      activeChatConvTab={activeChatConvTab}
-      setActiveChatConvTab={setActiveChatConvTab}
-      selectedChatRecipient={selectedChatRecipient}
-      setSelectedChatRecipient={setSelectedChatRecipient}
-      typingUsers={typingUsers}
-      setTypingUsers={setTypingUsers}
-      handleLeaveWithAttendanceRef={handleLeaveWithAttendanceRef}
-      waitingRequests={waitingRequests}
-      fetchWaitingRequests={fetchWaitingRequests}
-      isIntentionalLeaveRef={isIntentionalLeaveRef}
-      dbParticipants={dbParticipants}
-    />
+    <>
+      <MeetingRoomView
+        room={call}
+        localParticipant={localParticipant}
+        participants={participants}
+        allParticipants={allParticipants}
+        tracks={tracks}
+        connectionState={connectionState}
+        isReconnecting={isReconnecting}
+        roomState={connectionState === 'connected' ? 'connected' : callingState || 'init'}
+        micActive={micActive}
+        camActive={camActive}
+        sharingActive={sharingActive}
+        camInitializing={camInitializing}
+        camError={camError}
+        onToggleMic={handleToggleMic}
+        onToggleCam={handleToggleCam}
+        onToggleShare={handleToggleShare}
+        getOrCreatePhysicalTrack={getOrCreatePhysicalTrack}
+        releasePhysicalCameraIfUnneeded={releasePhysicalCameraIfUnneeded}
+        attendanceNeedsCameraRef={attendanceNeedsCameraRef}
+        meetingCamActiveRef={meetingCamActiveRef}
+        physicalCameraStreamRef={cameraManagerRef.current.physicalCameraStreamRef}
+        meetingData={meetingData}
+        setMeetingData={setMeetingData}
+        isHost={isHost}
+        canManageMeeting={canManageMeeting}
+        canManageHostAssignment={canManageHostAssignment}
+        isOriginalHost={isOriginalHost}
+        isAssignedHost={isAssignedHost}
+        isActiveHost={isActiveHost}
+        handleLeave={handleAdapterLeave}
+        handleEndMeeting={handleAdapterEndMeeting}
+        handleDeleteMeeting={handleDeleteMeeting}
+        handleRename={handleRename}
+        handleCopyCode={handleCopyCode}
+        handleCopyLink={handleCopyLink}
+        lockMeeting={lockMeeting}
+        activateMeeting={activateMeeting}
+        showToast={showToast}
+        user={user}
+        attendanceConsent={attendanceConsent}
+        endMeeting={endMeeting}
+        expireMeeting={expireMeeting}
+        socket={socket}
+        socketReady={socketReady}
+        chatMessages={chatMessages}
+        setChatMessages={setChatMessages}
+        ephemeralChatMessages={ephemeralChatMessages}
+        setEphemeralChatMessages={setEphemeralChatMessages}
+        ephemeralChatPolicy={ephemeralChatPolicy}
+        setEphemeralChatPolicy={setEphemeralChatPolicy}
+        activeChatConvTab={activeChatConvTab}
+        setActiveChatConvTab={setActiveChatConvTab}
+        selectedChatRecipient={selectedChatRecipient}
+        setSelectedChatRecipient={setSelectedChatRecipient}
+        typingUsers={typingUsers}
+        setTypingUsers={setTypingUsers}
+        handleLeaveWithAttendanceRef={handleLeaveWithAttendanceRef}
+        waitingRequests={waitingRequests}
+        fetchWaitingRequests={fetchWaitingRequests}
+        isIntentionalLeaveRef={isIntentionalLeaveRef}
+        dbParticipants={dbParticipants}
+      />
+      <div className="fixed bottom-24 right-4 z-40 pointer-events-auto">
+        <StreamPermissionControls
+          canModerate={canModerate}
+          canSendAudio={canSendAudio}
+          canSendVideo={canSendVideo}
+          canScreenShare={canScreenShare}
+          pendingSelfRequests={pendingSelfRequests}
+          deniedPermissions={deniedPermissions}
+          pendingHostRequests={pendingPermissionRequests}
+          approvedParticipants={approvedParticipants}
+          onRequestPermission={handleRequestPermission}
+          onCancelSelfRequest={handleCancelPermissionRequest}
+          onApproveRequest={handleApprovePermission}
+          onRejectRequest={handleRejectPermission}
+          onRevokePermission={handleRevokePermission}
+        />
+      </div>
+    </>
   )
 }
 
