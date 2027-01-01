@@ -52,7 +52,97 @@ import recordingRoutes from './recording.js'
 import { getAttendedMeetingsWithRecordings } from '../controllers/recordingController.js'
 import { runRecordingRetentionCycle } from '../services/recordingRetention.js'
 
-const upload = multer({ storage: multer.memoryStorage() })
+export const MAX_TRANSCRIPT_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB (15s audio chunks are typically < 1 MB)
+export const TRANSCRIPT_ALLOWED_MIME_TYPES = new Set([
+  'audio/webm',
+  'video/webm',
+  'audio/mp4',
+  'video/mp4',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/flac',
+  'audio/m4a',
+  'audio/x-m4a'
+])
+export const TRANSCRIPT_ALLOWED_EXTENSIONS = new Set([
+  '.webm',
+  '.mp4',
+  '.ogg',
+  '.oga',
+  '.mp3',
+  '.mpeg',
+  '.wav',
+  '.flac',
+  '.m4a',
+  '.opus'
+])
+
+const getFileExtension = (filename = '') => {
+  const clean = String(filename || '').trim().toLowerCase()
+  const idx = clean.lastIndexOf('.')
+  return idx >= 0 ? clean.slice(idx) : ''
+}
+
+const transcriptUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_TRANSCRIPT_FILE_SIZE_BYTES,
+    files: 1,
+    fields: 10,
+    parts: 11,
+    fieldSize: 16 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    const baseMime = String(file?.mimetype || '').split(';')[0].trim().toLowerCase()
+    const ext = getFileExtension(file?.originalname)
+
+    const mimeAllowed = TRANSCRIPT_ALLOWED_MIME_TYPES.has(baseMime)
+    const extAllowed = !ext || TRANSCRIPT_ALLOWED_EXTENSIONS.has(ext)
+
+    if (!mimeAllowed || !extAllowed) {
+      const err = new Error('Unsupported transcript audio format. Allowed formats: webm, mp4, ogg, mp3, wav, flac, m4a.')
+      err.code = 'UNSUPPORTED_AUDIO_TYPE'
+      err.status = 415
+      return cb(err, false)
+    }
+
+    return cb(null, true)
+  }
+})
+
+export const handleTranscriptUpload = (req, res, next) => {
+  transcriptUpload.single('file')(req, res, (err) => {
+    if (!err) return next()
+
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          code: 'FILE_TOO_LARGE',
+          message: `Audio chunk exceeds the maximum allowed size of ${Math.round(MAX_TRANSCRIPT_FILE_SIZE_BYTES / (1024 * 1024))} MB.`
+        })
+      }
+      return res.status(400).json({
+        code: err.code || 'UPLOAD_ERROR',
+        message: `Invalid multipart upload: ${err.message}`
+      })
+    }
+
+    if (err.code === 'UNSUPPORTED_AUDIO_TYPE') {
+      return res.status(415).json({
+        code: 'UNSUPPORTED_AUDIO_TYPE',
+        message: err.message
+      })
+    }
+
+    return res.status(400).json({
+      code: 'UPLOAD_ERROR',
+      message: 'Failed to process uploaded audio file.'
+    })
+  })
+}
 
 const router = express.Router()
 
@@ -69,7 +159,7 @@ router.post('/end', endMeeting)
 router.post('/extend', extendMeeting)
 router.post('/expire', triggerMeetingExpiration)
 router.post('/lock', lockMeeting)
-router.post('/transcript', upload.single('file'), submitTranscriptChunk)
+router.post('/transcript', handleTranscriptUpload, submitTranscriptChunk)
 router.post('/summary/generate', generateSummary)
 router.get('/summary/:meetingId', getSummary)
 router.post('/attendance', submitAttendance)
