@@ -62,7 +62,14 @@ Stack/Caller: setTimeout inside meetingCleanup.js
         // 1. Update meeting status to Ended
         const { error: updateErr } = await supabase
           .from('meetings')
-          .update({ meeting_status: 'Ended', ended_at: now, updated_at: now })
+          .update({
+            meeting_status: 'Ended',
+            ended_at: now,
+            updated_at: now,
+            mute_all_enabled: false,
+            mute_all_locked_by: null,
+            mute_all_updated_at: now
+          })
           .eq('meeting_id', meetingId)
 
         if (updateErr) throw updateErr

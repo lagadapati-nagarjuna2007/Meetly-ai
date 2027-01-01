@@ -6,7 +6,11 @@ import { clearMeetingChat } from '../services/meetingChatService.js'
 import { scheduleCleanup, cancelCleanup } from '../services/meetingCleanup.js'
 import { scheduleMeetingExpiration, cancelMeetingExpiration, expireMeetingNow } from '../services/meetingExpiration.service.js'
 import { authorizeHost } from '../utils/authHelper.js'
-import { isMuteAllEnabled } from './securityController.js'
+import {
+  isMuteAllEnabled,
+  isActiveMeetingHost,
+  reconcileMuteAllForParticipant
+} from './securityController.js'
 import * as b2Service from '../services/b2Service.js'
 import { formatDuration, calculateAttendancePercentage } from '../utils/durationHelper.js'
 import {
@@ -126,7 +130,14 @@ Stack/Caller: cleanupStaleMeetings Part 1
         console.log(`[Cleanup] Waiting meeting ${m.meeting_id} expired.`)
         await supabase
           .from('meetings')
-          .update({ meeting_status: 'Ended', ended_at: now.toISOString(), updated_at: now.toISOString() })
+          .update({
+            meeting_status: 'Ended',
+            ended_at: now.toISOString(),
+            updated_at: now.toISOString(),
+            mute_all_enabled: false,
+            mute_all_locked_by: null,
+            mute_all_updated_at: now.toISOString()
+          })
           .eq('meeting_id', m.meeting_id)
 
         await supabase
@@ -209,7 +220,14 @@ Stack/Caller: cleanupStaleMeetings Part 3 (release seat)
               console.log(`[Cleanup] Meeting ${p.meeting_id} ended because no active participants.`)
               await supabase
                 .from('meetings')
-                .update({ meeting_status: 'Ended', ended_at: now.toISOString(), updated_at: now.toISOString() })
+                .update({
+                  meeting_status: 'Ended',
+                  ended_at: now.toISOString(),
+                  updated_at: now.toISOString(),
+                  mute_all_enabled: false,
+                  mute_all_locked_by: null,
+                  mute_all_updated_at: now.toISOString()
+                })
                 .eq('meeting_id', p.meeting_id)
 
               if (p.meetings?.room_name) {
@@ -680,7 +698,24 @@ export const joinMeeting = async (req, res) => {
 
     console.log(`[Join Success] User ${req.user.id} joined meeting ${meeting.meeting_code}`)
 
-    const muteAllEnabled = isMuteAllEnabled(meeting.meeting_id) || isMuteAllEnabled(meeting.meeting_code)
+    const muteAllEnabled = isMuteAllEnabled(meeting)
+    if (muteAllEnabled && !isActiveMeetingHost(meeting, req.user.id)) {
+      const muteSync = await reconcileMuteAllForParticipant({ meeting, userId: req.user.id })
+      if (!muteSync.synced && !muteSync.skipped) {
+        console.warn(`[Security] Fail-closed join: Mute All revocation failed for user ${req.user.id} (${muteSync.reason}).`)
+        await supabase
+          .from('participants')
+          .update({ participant_status: 'left', left_at: new Date().toISOString() })
+          .eq('meeting_id', meeting.meeting_id)
+          .eq('user_id', req.user.id)
+        return res.status(503).json({
+          success: false,
+          code: 'MUTE_ALL_SYNC_FAILED',
+          retryable: true,
+          message: 'Meeting Mute All lock could not be enforced right now. Please retry joining.'
+        })
+      }
+    }
 
     // active_host_id fallback: if the column is NULL (pre-migration), treat Original Host as Active Host
     const activeHostId = meeting.active_host_id || meeting.host_id
@@ -987,7 +1022,10 @@ Stack/Caller: endMeeting inside meetingController.js
       .update({
         meeting_status: 'Ended',
         ended_at: now,
-        updated_at: now
+        updated_at: now,
+        mute_all_enabled: false,
+        mute_all_locked_by: null,
+        mute_all_updated_at: now
       })
       .eq('meeting_id', meeting.meeting_id)
 
@@ -1312,6 +1350,11 @@ const MEETING_DETAILS_SELECT_COLUMNS = [
   'ended_at',
   'extension_count',
   'extension_used',
+  'mute_all_enabled',
+  'mute_all_locked_by',
+  'mute_all_updated_at',
+  'mute_all_version',
+  'mute_all_synced_version',
   'is_deleted',
   'created_at',
   'updated_at',
@@ -1466,7 +1509,7 @@ export const getMeetingDetails = async (req, res) => {
 
     if (partErr) throw partErr
 
-    const muteAllEnabled = isMuteAllEnabled(meeting.meeting_id) || isMuteAllEnabled(meeting.meeting_code)
+    const muteAllEnabled = isMuteAllEnabled(meeting)
 
     // active_host_id fallback: if the column is NULL (pre-migration rows or column doesn't exist yet),
     // treat the Original Host as the Active Host. This keeps the UI working before the migration runs.

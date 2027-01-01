@@ -17,13 +17,39 @@ const logAudit = ({ action, meetingCode, hostId, participantId, value }) => {
   )
 }
 
-// In-memory store for meeting-wide Mute All / Microphone Lock state keyed by meeting_id / room_name
-export const meetingMuteAllStore = new Map()
+// Authoritative database client (defaults to Supabase; configurable for test isolation)
+let securityDbClient = supabase
 
-export const isMuteAllEnabled = (meetingId) => {
-  if (!meetingId) return false
-  return !!meetingMuteAllStore.get(String(meetingId))
+export const setSecurityDatabaseClient = (client) => {
+  securityDbClient = client || supabase
 }
+
+export const resetSecurityDatabaseClient = () => {
+  securityDbClient = supabase
+}
+
+export const isMuteAllEnabled = (meeting) => {
+  if (!meeting || typeof meeting !== 'object') return false
+  return Boolean(meeting.mute_all_enabled)
+}
+
+// Active-host-only helper aligned with authorizeHost(..., 'manage').
+// Deferred assigned_host_id is NEVER exempt until active_host_id transfers.
+export const isActiveMeetingHost = (meeting, userId) => {
+  if (!meeting || !userId) return false
+  const activeHostId = meeting.active_host_id || meeting.host_id
+  if (!activeHostId) return false
+  return String(userId).trim().toLowerCase() === String(activeHostId).trim().toLowerCase()
+}
+
+// Process-local coalescing map (optimization only; PostgreSQL version columns remain authoritative)
+const inFlightMuteAllSync = new Map()
+let muteAllWorkerTimer = null
+let muteAllWorkerStopping = false
+
+const MUTE_ALL_PARTICIPANT_PAGE_SIZE = 200
+const MUTE_ALL_MEETING_PAGE_SIZE = 50
+const DEFAULT_MUTE_ALL_RECONCILE_INTERVAL_MS = 30_000
 
 // UUID validation helper
 const isUuid = (val) => {
@@ -80,49 +106,303 @@ export const resetStreamModerationService = () => {
   }
 }
 
-const syncStreamModeration = async (meeting, action, targetUserId = null, targetUserIds = []) => {
-  if (!meeting || !streamModerationService.isConfigured()) return
+const syncStreamModeration = async (
+  meeting,
+  action,
+  targetUserId = null,
+  targetUserIds = [],
+  { maxAttempts = 2 } = {}
+) => {
+  if (!meeting || !streamModerationService.isConfigured()) {
+    return { synced: false, skipped: true, reason: 'STREAM_NOT_CONFIGURED' }
+  }
   const callId = streamModerationService.deriveCallId(meeting)
-  if (!callId) return
-  try {
-    await streamModerationService.moderateParticipant({
-      callId,
-      action,
-      targetUserId,
-      targetUserIds
-    })
-  } catch (err) {
-    console.warn(`[Security] Stream ${action} sync warning:`, err?.code || err?.message)
+  if (!callId) {
+    return { synced: false, skipped: true, reason: 'MISSING_CALL_ID' }
+  }
+
+  let lastErr = null
+  const attempts = Math.max(1, Number(maxAttempts) || 1)
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const result = await streamModerationService.moderateParticipant({
+        callId,
+        action,
+        targetUserId,
+        targetUserIds
+      })
+      return { synced: true, action, attempts: attempt, ...(result || {}) }
+    } catch (err) {
+      lastErr = err
+      console.warn(
+        `[Security] Stream ${action} sync attempt ${attempt}/${attempts} failed:`,
+        err?.code || err?.message
+      )
+    }
+  }
+
+  return {
+    synced: false,
+    skipped: false,
+    action,
+    attempts,
+    reason: lastErr?.code || lastErr?.message || 'STREAM_SYNC_FAILED'
   }
 }
 
-const getAdmittedNonHostUserIds = async (meeting) => {
-  if (!meeting?.meeting_id) return []
-  const hostIds = new Set(
-    [meeting.host_id, meeting.assigned_host_id, meeting.active_host_id]
-      .filter(Boolean)
-      .map((id) => String(id).trim().toLowerCase())
-  )
-  try {
-    const query = supabase
-      .from('participants')
-      .select('user_id, participant_status')
-      .eq('meeting_id', meeting.meeting_id)
+export const reconcileMuteAllForParticipant = async ({ meeting, userId }) => {
+  if (!meeting || !userId || !isMuteAllEnabled(meeting)) {
+    return { synced: true, skipped: true, reason: 'MUTE_ALL_DISABLED' }
+  }
+  if (isActiveMeetingHost(meeting, userId)) {
+    return { synced: true, skipped: true, reason: 'HOST_EXEMPT' }
+  }
+  return syncStreamModeration(meeting, 'mute-all', null, [String(userId).trim()])
+}
 
-    const { data, error } = typeof query.in === 'function'
-      ? await query.in('participant_status', ['joined', 'active', 'disconnected'])
-      : await query
-
-    if (error || !Array.isArray(data)) return []
-    return Array.from(
-      new Set(
-        data
-          .filter((p) => p?.user_id && !hostIds.has(String(p.user_id).trim().toLowerCase()))
-          .map((p) => String(p.user_id).trim())
-      )
+const fetchMeetingMuteAllState = async (meetingId) => {
+  const { data, error } = await securityDbClient
+    .from('meetings')
+    .select(
+      'meeting_id, meeting_code, room_name, host_id, active_host_id, meeting_status, mute_all_enabled, mute_all_version, mute_all_synced_version'
     )
+    .eq('meeting_id', meetingId)
+    .maybeSingle()
+  if (error || !data) return { data: null, error }
+  return { data, error: null }
+}
+
+/**
+ * Reconciles a meeting's Stream permissions with the latest PostgreSQL Mute All version.
+ * Re-reads PostgreSQL after every Stream call; if mute_all_version changed while Stream
+ * was in flight, loops to converge on the latest desired state instead of marking stale
+ * sync state as complete.
+ */
+export const reconcileMeetingMuteAllState = async (meetingId, { maxPasses = 3 } = {}) => {
+  if (!meetingId) {
+    return { synced: false, skipped: true, reason: 'MISSING_MEETING_ID' }
+  }
+  const key = String(meetingId)
+  if (inFlightMuteAllSync.has(key)) {
+    return inFlightMuteAllSync.get(key)
+  }
+
+  const runPromise = (async () => {
+    let lastSyncResult = { synced: false, skipped: false, reason: 'MAX_PASSES_EXCEEDED' }
+    const passes = Math.max(1, Number(maxPasses) || 1)
+
+    for (let pass = 1; pass <= passes; pass++) {
+      const { data: latest, error: readErr } = await fetchMeetingMuteAllState(meetingId)
+      if (readErr) {
+        return { synced: false, skipped: false, syncPending: true, reason: readErr.message || 'DB_READ_FAILED' }
+      }
+      if (!latest || latest.meeting_status === 'Ended') {
+        return { synced: true, skipped: true, reason: 'MEETING_ENDED' }
+      }
+
+      const targetVersion = Number(latest.mute_all_version || 0)
+      const targetEnabled = Boolean(latest.mute_all_enabled)
+      const nonHostUserIds = await getAdmittedNonHostUserIds(latest)
+      const action = targetEnabled ? 'mute-all' : 'unlock-all'
+
+      lastSyncResult = await syncStreamModeration(latest, action, null, nonHostUserIds)
+      if (!lastSyncResult.synced) {
+        return {
+          ...lastSyncResult,
+          syncPending: !lastSyncResult.skipped,
+          version: targetVersion,
+          converged: false
+        }
+      }
+
+      // Verify PostgreSQL desired state did not change while the Stream call was in flight
+      const { data: after, error: afterErr } = await fetchMeetingMuteAllState(meetingId)
+      if (afterErr || !after) {
+        return {
+          synced: false,
+          skipped: false,
+          syncPending: true,
+          version: targetVersion,
+          converged: false,
+          reason: afterErr?.message || 'POST_SYNC_READ_FAILED'
+        }
+      }
+      if (after.meeting_status === 'Ended') {
+        return { synced: true, skipped: true, reason: 'MEETING_ENDED', converged: true }
+      }
+
+      const afterVersion = Number(after.mute_all_version || 0)
+      if (afterVersion !== targetVersion) {
+        console.log(
+          `[Security Mute All] Version changed during sync for ${meetingId} (${targetVersion} -> ${afterVersion}); reconciling latest state.`
+        )
+        continue
+      }
+
+      // Mark this exact version as synced only if version has not advanced
+      await securityDbClient
+        .from('meetings')
+        .update({ mute_all_synced_version: targetVersion })
+        .eq('meeting_id', meetingId)
+        .eq('mute_all_version', targetVersion)
+
+      return {
+        synced: true,
+        skipped: false,
+        syncPending: false,
+        action,
+        version: targetVersion,
+        converged: true,
+        passes: pass
+      }
+    }
+
+    return {
+      ...lastSyncResult,
+      synced: false,
+      syncPending: true,
+      converged: false,
+      reason: 'CONCURRENT_STATE_CHURN'
+    }
+  })()
+
+  inFlightMuteAllSync.set(key, runPromise)
+  try {
+    return await runPromise
+  } finally {
+    inFlightMuteAllSync.delete(key)
+  }
+}
+
+export const reconcileActiveMuteAllMeetings = async ({ pageSize = MUTE_ALL_MEETING_PAGE_SIZE } = {}) => {
+  if (!streamModerationService.isConfigured()) {
+    return { reconciled: 0, failed: 0, total: 0, skipped: true, reason: 'STREAM_NOT_CONFIGURED' }
+  }
+
+  let reconciled = 0
+  let failed = 0
+  let total = 0
+  let offset = 0
+
+  while (true) {
+    let query = securityDbClient
+      .from('meetings')
+      .select(
+        'meeting_id, meeting_code, room_name, host_id, active_host_id, meeting_status, mute_all_enabled, mute_all_version, mute_all_synced_version'
+      )
+      .neq('meeting_status', 'Ended')
+
+    if (typeof query.range === 'function') {
+      query = query.range(offset, offset + pageSize - 1)
+    }
+
+    const { data: meetingsPage, error } = await query
+    if (error || !Array.isArray(meetingsPage)) {
+      return { reconciled, failed, total, error: error?.message || null }
+    }
+
+    const candidates = meetingsPage.filter(
+      (m) =>
+        Boolean(m?.mute_all_enabled) ||
+        Number(m?.mute_all_version || 0) > 0 ||
+        Number(m?.mute_all_synced_version || 0) < Number(m?.mute_all_version || 0)
+    )
+
+    for (const meeting of candidates) {
+      total++
+      try {
+        const result = await reconcileMeetingMuteAllState(meeting.meeting_id)
+        if (result.synced) reconciled++
+        else if (!result.skipped) failed++
+      } catch (err) {
+        failed++
+        console.warn(`[Security Mute All] Reconciliation failed for ${meeting.meeting_id}:`, err?.message)
+      }
+    }
+
+    if (meetingsPage.length < pageSize || typeof securityDbClient.from('meetings').range !== 'function') {
+      break
+    }
+    offset += pageSize
+  }
+
+  return { reconciled, failed, total }
+}
+
+export const startMuteAllReconciliationWorker = ({
+  intervalMs = Number(process.env.MUTE_ALL_RECONCILE_INTERVAL_MS || DEFAULT_MUTE_ALL_RECONCILE_INTERVAL_MS),
+  enabled = process.env.ENABLE_BACKGROUND_WORKERS !== 'false'
+} = {}) => {
+  if (!enabled) {
+    console.log('[Security Mute All Worker] Disabled (ENABLE_BACKGROUND_WORKERS=false)')
+    return { started: false, reason: 'DISABLED' }
+  }
+  if (muteAllWorkerTimer) {
+    return { started: false, reason: 'ALREADY_RUNNING' }
+  }
+
+  muteAllWorkerStopping = false
+
+  const runCycle = () => {
+    if (muteAllWorkerStopping) return
+    reconcileActiveMuteAllMeetings().catch((err) => {
+      console.warn('[Security Mute All Worker] Cycle error:', err?.message)
+    })
+  }
+
+  runCycle()
+  const safeIntervalMs = Math.max(1000, Number(intervalMs) || DEFAULT_MUTE_ALL_RECONCILE_INTERVAL_MS)
+  muteAllWorkerTimer = setInterval(runCycle, safeIntervalMs)
+  if (typeof muteAllWorkerTimer.unref === 'function') {
+    muteAllWorkerTimer.unref()
+  }
+  return { started: true, intervalMs: safeIntervalMs }
+}
+
+export const stopMuteAllReconciliationWorker = () => {
+  muteAllWorkerStopping = true
+  if (muteAllWorkerTimer) {
+    clearInterval(muteAllWorkerTimer)
+    muteAllWorkerTimer = null
+    return true
+  }
+  return false
+}
+
+const getAdmittedNonHostUserIds = async (meeting, { pageSize = MUTE_ALL_PARTICIPANT_PAGE_SIZE } = {}) => {
+  if (!meeting?.meeting_id) return []
+  const ids = new Set()
+  let offset = 0
+
+  try {
+    while (true) {
+      let query = securityDbClient
+        .from('participants')
+        .select('user_id, participant_status')
+        .eq('meeting_id', meeting.meeting_id)
+
+      if (typeof query.in === 'function') {
+        query = query.in('participant_status', ['joined', 'active', 'disconnected'])
+      }
+      if (typeof query.range === 'function') {
+        query = query.range(offset, offset + pageSize - 1)
+      }
+
+      const { data, error } = await query
+      if (error || !Array.isArray(data)) break
+
+      for (const p of data) {
+        if (p?.user_id && !isActiveMeetingHost(meeting, p.user_id)) {
+          ids.add(String(p.user_id).trim())
+        }
+      }
+
+      if (data.length < pageSize) break
+      offset += pageSize
+    }
+    return Array.from(ids)
   } catch {
-    return []
+    return Array.from(ids)
   }
 }
 
@@ -412,6 +692,25 @@ export const acceptJoinRequest = async (req, res) => {
           success: false,
           code: 'STREAM_ENROLLMENT_FAILED',
           message: 'Failed to enroll participant in Stream Video call.'
+        })
+      }
+    }
+
+    // 4.5. Enforce persisted Mute All lock BEFORE finalizing admission to 'joined' (fail closed).
+    // If revocation fails, remove Stream membership, roll back pre-admission DB state, and withhold participant_accepted.
+    if (isMuteAllEnabled(meeting)) {
+      const muteSync = await reconcileMuteAllForParticipant({ meeting, userId })
+      if (!muteSync.synced && !muteSync.skipped) {
+        console.warn(`[Security] Fail-closed admission: Mute All revocation failed for user ${userId} (${muteSync.reason}).`)
+        if (enrolledStreamMember && streamCallId) {
+          await streamModerationService.removeMember({ callId: streamCallId, userId }).catch(() => {})
+        }
+        await rollbackParticipantAdmission(meeting.meeting_id, uppercaseCode, userId, fingerprint)
+        return res.status(503).json({
+          success: false,
+          code: 'MUTE_ALL_SYNC_FAILED',
+          retryable: true,
+          message: 'Could not enforce Mute All lock for this participant. Please retry.'
         })
       }
     }
@@ -1046,31 +1345,70 @@ export const toggleMuteAll = async (req, res) => {
     const meeting = auth.meeting
     const roomName = meeting.room_name
     const isMuteAll = !!muteAllEnabled
+    const now = new Date().toISOString()
 
-    // 2. Update meeting mute_all_enabled state in memory store
-    meetingMuteAllStore.set(String(meeting.meeting_id), isMuteAll)
-    meetingMuteAllStore.set(String(uppercaseCode), isMuteAll)
+    // 2. Persist authoritative Mute All state + monotonic version in PostgreSQL (optimistic CAS)
+    let persistedRow = null
+    for (let casAttempt = 1; casAttempt <= 3; casAttempt++) {
+      const { data: currentRow, error: readErr } = await fetchMeetingMuteAllState(meeting.meeting_id)
+      if (readErr) throw readErr
+      if (!currentRow || currentRow.meeting_status === 'Ended') {
+        return res.status(409).json({
+          success: false,
+          code: 'MEETING_ENDED',
+          message: 'Cannot change Mute All state because the meeting has ended.'
+        })
+      }
 
-    console.log(`[Security Mute All] Meeting ${meeting.meeting_id} (${uppercaseCode}) Mute All toggled to ${isMuteAll}`)
+      const currentVersion = Number(currentRow.mute_all_version || 0)
+      const nextVersion = currentVersion + 1
+
+      const { data: updatedRows, error: updateErr } = await securityDbClient
+        .from('meetings')
+        .update({
+          mute_all_enabled: isMuteAll,
+          mute_all_locked_by: isMuteAll ? req.user.id : null,
+          mute_all_updated_at: now,
+          mute_all_version: nextVersion,
+          updated_at: now
+        })
+        .eq('meeting_id', meeting.meeting_id)
+        .eq('mute_all_version', currentVersion)
+        .neq('meeting_status', 'Ended')
+        .select('meeting_id, mute_all_enabled, mute_all_locked_by, mute_all_updated_at, mute_all_version')
+
+      if (updateErr) throw updateErr
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        persistedRow = updatedRows[0]
+        break
+      }
+    }
+
+    if (!persistedRow) {
+      return res.status(409).json({
+        success: false,
+        code: 'CONCURRENCY_CONFLICT',
+        message: 'Concurrent Mute All update detected. Please retry.'
+      })
+    }
+
+    console.log(
+      `[Security Mute All] Meeting ${meeting.meeting_id} (${uppercaseCode}) Mute All persisted to ${isMuteAll} (v${persistedRow.mute_all_version})`
+    )
 
     // 3. Emit Socket.IO event to room so all clients update local muteAllEnabled state
     const io = req.app.get('io')
     if (io) {
       io.to(roomName).emit('meeting_mute_all_changed', {
         muteAllEnabled: isMuteAll,
-        lockedByHostId: isMuteAll ? req.user.id : null
+        lockedByHostId: isMuteAll ? req.user.id : null,
+        version: persistedRow.mute_all_version
       })
       console.log(`[Security Socket] Emitted 'meeting_mute_all_changed' (${isMuteAll}) to room ${roomName}`)
     }
 
-    // 3.5. Enforce server-side Stream mute-all lock (mute + revoke send-audio) or unlock (restore send-audio)
-    // Only targets non-host admitted participants so the host retains control of their own mic.
-    const nonHostUserIds = await getAdmittedNonHostUserIds(meeting)
-    if (isMuteAll) {
-      await syncStreamModeration(meeting, 'mute-all', null, nonHostUserIds)
-    } else {
-      await syncStreamModeration(meeting, 'unlock-all', null, nonHostUserIds)
-    }
+    // 3.5. Converge Stream permissions against the latest PostgreSQL version
+    const streamSync = await reconcileMeetingMuteAllState(meeting.meeting_id)
 
     // 4. Audit log
     logAudit({
@@ -1083,6 +1421,13 @@ export const toggleMuteAll = async (req, res) => {
     return res.status(200).json({
       success: true,
       muteAllEnabled: isMuteAll,
+      muteAllLockedBy: isMuteAll ? req.user.id : null,
+      muteAllVersion: persistedRow.mute_all_version,
+      streamSynced: Boolean(streamSync?.synced),
+      syncPending: Boolean(streamSync?.syncPending),
+      ...(streamSync?.synced || streamSync?.skipped
+        ? {}
+        : { syncWarning: 'Mute All state was saved, but Stream permission sync is pending reconciliation.' }),
       message: isMuteAll ? 'Mute All / Microphone Lock enabled.' : 'Mute All / Microphone Lock disabled.'
     })
   } catch (err) {

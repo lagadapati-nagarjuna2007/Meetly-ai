@@ -14,6 +14,7 @@ import streamRoutes from './routes/stream.js'
 import { supabase } from './config/supabase.js'
 import { isStreamConfigured, deriveStreamCallId, transferStreamHostPermissions } from './config/streamVideo.js'
 import { startRetentionCleanup } from './controllers/meetingController.js'
+import { startMuteAllReconciliationWorker, stopMuteAllReconciliationWorker } from './controllers/securityController.js'
 import { startRecordingRetentionCleanup } from './services/recordingRetention.js'
 import { initMeetingExpirationWorker } from './services/meetingExpiration.service.js'
 import { scheduleCleanup, cancelCleanup } from './services/meetingCleanup.js'
@@ -149,10 +150,25 @@ if (isMainModule) {
     if (enableBackgroundWorkers) {
       startRetentionCleanup()
       startRecordingRetentionCleanup()
+      startMuteAllReconciliationWorker()
     } else {
       console.log('[Meetly AI Backend] Background workers disabled (ENABLE_BACKGROUND_WORKERS=false)')
     }
   })
+
+  // Graceful shutdown hook (stop periodic reconciliation worker and close HTTP server)
+  let isShuttingDown = false
+  const handleGracefulShutdown = (signal) => {
+    if (isShuttingDown) return
+    isShuttingDown = true
+    console.log(`[Meetly AI Backend] Received ${signal}. Shutting down gracefully...`)
+    stopMuteAllReconciliationWorker()
+    httpServer.close(() => {
+      process.exit(0)
+    })
+  }
+  process.once('SIGTERM', () => handleGracefulShutdown('SIGTERM'))
+  process.once('SIGINT', () => handleGracefulShutdown('SIGINT'))
 
   // Configure Socket.IO server
   io = new Server(httpServer, {

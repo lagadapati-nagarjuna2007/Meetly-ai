@@ -21,7 +21,6 @@ import {
 } from '../controllers/screenShareController.js'
 import {
   toggleMuteAll,
-  meetingMuteAllStore,
   setStreamModerationService,
   resetStreamModerationService
 } from '../controllers/securityController.js'
@@ -112,7 +111,6 @@ describe('Meetly AI — Camera/Mic Freedom, Screen-Share Approval & Mute All Loc
     moderationOps = []
     fakeNow = 1_700_000_000_000
     clearScreenShareStore()
-    meetingMuteAllStore.clear()
 
     setScreenShareDeps({
       supabaseClient: makeMockSupabase(),
@@ -144,7 +142,6 @@ describe('Meetly AI — Camera/Mic Freedom, Screen-Share Approval & Mute All Loc
     resetScreenShareDeps()
     resetStreamModerationService()
     clearScreenShareStore()
-    meetingMuteAllStore.clear()
   })
 
   it('1 & 2. Participants have camera and microphone capabilities without host approval', () => {
