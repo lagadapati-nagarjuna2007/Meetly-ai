@@ -1,4 +1,5 @@
 import express from 'express'
+import { authenticateToken } from '../middleware/auth.js'
 import {
   startRecordingSession,
   getMultipartUploadPartUrl,
@@ -13,6 +14,15 @@ import {
 
 // mergeParams: true allows accessing :meetingId from the parent router
 const router = express.Router({ mergeParams: true })
+
+// Guarantee every mount of recordingRoutes requires JWT authentication
+// while avoiding duplicate jwt.verify() when already authenticated by a parent router.
+router.use((req, res, next) => {
+  if (req.user?.id) {
+    return next()
+  }
+  return authenticateToken(req, res, next)
+})
 
 router.post('/start', startRecordingSession)
 router.post('/part-url', getMultipartUploadPartUrl)
