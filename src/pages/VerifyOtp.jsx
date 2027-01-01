@@ -50,7 +50,7 @@ export default function VerifyOtp() {
   const handleResend = async () => {
     try {
       await resendOtp(email)
-      showToast('New verification code sent!', 'success')
+      showToast('If a pending verification exists for this email, a new verification code has been sent.', 'success')
       setCountdown(60)
     } catch (err) {
       showToast(err.message || 'Failed to resend code', 'error')
@@ -65,7 +65,7 @@ export default function VerifyOtp() {
         <div>
           <h1 className="text-xl font-bold text-white tracking-wide mb-1 leading-normal">Verify Account</h1>
           <p className="text-[11px] text-gray-500 font-semibold leading-normal">
-            We sent a verification code to <span className="text-gray-300 font-bold">{email}</span>
+            If this email is eligible, enter the verification code sent to <span className="text-gray-300 font-bold">{email}</span>
           </p>
         </div>
 

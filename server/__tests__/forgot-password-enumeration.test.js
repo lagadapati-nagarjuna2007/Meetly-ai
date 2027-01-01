@@ -8,6 +8,7 @@ import {
   forgotPassword,
   resetPassword,
   FORGOT_PASSWORD_GENERIC_MESSAGE,
+  INVALID_OTP_GENERIC_MESSAGE,
   setAuthDependencies,
   resetAuthDependencies
 } from '../controllers/authController.js'
@@ -207,7 +208,17 @@ describe('Meetly AI — Forgot Password Account Enumeration Fix', () => {
     assert.equal(await bcrypt.compare('NewStrongPassword123!', updatedUser.password_hash), true)
   })
 
-  it('6. Expired OTPs remain rejected and deleted', async () => {
+  it('6. Expired, missing, wrong, ineligible, and exhausted OTPs receive identical error status and body in resetPassword()', async () => {
+    // Missing record
+    const missingRes = createMockRes()
+    await resetPassword(
+      { body: { email: 'missing@example.com', otp: '123456', newPassword: 'NewPassword123!' } },
+      missingRes
+    )
+    assert.equal(missingRes.statusCode, 400)
+    assert.deepEqual(missingRes.body, { message: INVALID_OTP_GENERIC_MESSAGE })
+
+    // Expired record (deleted)
     const expiredOtpHash = await bcrypt.hash('123456', 10)
     db.state.otp_verifications.push({
       id: 1,
@@ -218,18 +229,55 @@ describe('Meetly AI — Forgot Password Account Enumeration Fix', () => {
       expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
       verification_attempts: 0
     })
-
-    const res = createMockRes()
+    const expiredRes = createMockRes()
     await resetPassword(
       { body: { email: 'alice@example.com', otp: '123456', newPassword: 'NewPassword123!' } },
-      res
+      expiredRes
     )
-
-    assert.equal(res.statusCode, 400)
+    assert.equal(expiredRes.statusCode, 400)
+    assert.deepEqual(expiredRes.body, missingRes.body)
     assert.equal(db.state.otp_verifications.length, 0)
+
+    // Wrong OTP (increments verification_attempts)
+    const validOtpHash = await bcrypt.hash('654321', 10)
+    db.state.otp_verifications.push({
+      id: 2,
+      email: 'alice@example.com',
+      full_name: 'PASSWORD_RESET',
+      password_hash: '',
+      otp_hash: validOtpHash,
+      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      verification_attempts: 1
+    })
+    const wrongRes = createMockRes()
+    await resetPassword(
+      { body: { email: 'alice@example.com', otp: '000000', newPassword: 'NewPassword123!' } },
+      wrongRes
+    )
+    assert.equal(wrongRes.statusCode, 400)
+    assert.deepEqual(wrongRes.body, missingRes.body)
+    assert.equal(db.state.otp_verifications[0].verification_attempts, 2)
+
+    // Ineligible record (signup record cannot be used for resetPassword)
+    db.state.otp_verifications.push({
+      id: 3,
+      email: 'signup@example.com',
+      full_name: 'Signup User',
+      password_hash: 'pw-hash',
+      otp_hash: validOtpHash,
+      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      verification_attempts: 0
+    })
+    const ineligibleRes = createMockRes()
+    await resetPassword(
+      { body: { email: 'signup@example.com', otp: '654321', newPassword: 'NewPassword123!' } },
+      ineligibleRes
+    )
+    assert.equal(ineligibleRes.statusCode, 400)
+    assert.deepEqual(ineligibleRes.body, missingRes.body)
   })
 
-  it('7. Attempt limits (>= 5) remain enforced and delete the OTP record', async () => {
+  it('7. Attempt limits (>= 5) remain enforced, return generic error, and delete the OTP record', async () => {
     const otpHash = await bcrypt.hash('654321', 10)
     db.state.otp_verifications.push({
       id: 2,
@@ -248,7 +296,7 @@ describe('Meetly AI — Forgot Password Account Enumeration Fix', () => {
     )
 
     assert.equal(res.statusCode, 400)
-    assert.equal(res.body.message, 'Too many failed verification attempts. Please try again.')
+    assert.deepEqual(res.body, { message: INVALID_OTP_GENERIC_MESSAGE })
     assert.equal(db.state.otp_verifications.length, 0)
   })
 

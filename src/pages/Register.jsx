@@ -76,7 +76,7 @@ export default function Register() {
     try {
       const success = await register(name, email, password)
       if (success) {
-        showToast('Verification code sent to your email!', 'success')
+        showToast('If this email is eligible, a verification code has been sent.', 'success')
         navigate(`/verify-otp?email=${encodeURIComponent(email)}`)
       }
     } catch (err) {

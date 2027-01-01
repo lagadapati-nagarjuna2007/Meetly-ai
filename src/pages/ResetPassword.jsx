@@ -7,7 +7,7 @@ import Input from '../components/Input'
 import Button from '../components/Button'
 
 export default function ResetPassword() {
-  const { resetPassword, resendOtp, isLoading } = useAuth()
+  const { resetPassword, forgotPassword, isLoading } = useAuth()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -63,8 +63,8 @@ export default function ResetPassword() {
 
   const handleResend = async () => {
     try {
-      await resendOtp(email)
-      showToast('New verification code sent!', 'success')
+      await forgotPassword(email)
+      showToast('If an account exists for this email, password reset instructions will be sent.', 'success')
       setCountdown(60)
     } catch (err) {
       showToast(err.message || 'Failed to resend code', 'error')

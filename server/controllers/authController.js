@@ -8,6 +8,12 @@ import { checkLockout, recordFailedLogin, resetLockout, normalizeEmail } from '.
 const JWT_EXPIRATION = 24 * 60 * 60 * 1000 // 24 hours in milliseconds
 export const FORGOT_PASSWORD_GENERIC_MESSAGE =
   'If an account exists for this email, password reset instructions will be sent.'
+export const SIGNUP_GENERIC_MESSAGE =
+  'If this email is eligible, a verification code has been sent.'
+export const RESEND_OTP_GENERIC_MESSAGE =
+  'If a pending verification exists for this email, a new verification code has been sent.'
+export const INVALID_OTP_GENERIC_MESSAGE =
+  'Invalid or expired verification code. Please try again or request a new code.'
 
 // Authoritative dependencies for password reset (configurable for test isolation)
 let dbClient = supabase
@@ -42,21 +48,31 @@ export const signup = async (req, res) => {
   try {
     const { fullName, email, password } = req.body
 
-    if (!fullName || !email || !password) {
+    if (
+      !fullName || typeof fullName !== 'string' || !fullName.trim() ||
+      !email || typeof email !== 'string' || !email.trim() ||
+      !password || typeof password !== 'string'
+    ) {
       return res.status(400).json({ message: 'All fields are required.' })
     }
 
+    const emailLower = normalizeEmail(email)
+    const trimmedName = fullName.trim()
+
     // Check if email already exists in users
-    const { data: existingUser, error: checkErr } = await supabase
+    const { data: existingUser, error: checkErr } = await dbClient
       .from('users')
       .select('id')
-      .eq('email', email.toLowerCase())
+      .eq('email', emailLower)
       .maybeSingle()
 
     if (checkErr) throw checkErr
 
     if (existingUser) {
-      return res.status(400).json({ message: 'Email already registered.' })
+      // Equalize local CPU hashing work without creating duplicates or sending signup OTP
+      await bcrypt.hash(password, 10)
+      await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10)
+      return res.status(200).json({ message: SIGNUP_GENERIC_MESSAGE })
     }
 
     // Hash password
@@ -70,15 +86,15 @@ export const signup = async (req, res) => {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString() // 5 minutes expiration
 
     // Clean up any existing OTP verifications for this email first
-    await supabase.from('otp_verifications').delete().eq('email', email.toLowerCase())
+    await dbClient.from('otp_verifications').delete().eq('email', emailLower)
 
     // Store in otp_verifications
-    const { error: insertErr } = await supabase
+    const { error: insertErr } = await dbClient
       .from('otp_verifications')
       .insert([
         {
-          email: email.toLowerCase(),
-          full_name: fullName,
+          email: emailLower,
+          full_name: trimmedName,
           password_hash: passwordHash,
           otp_hash: otpHash,
           expires_at: expiresAt,
@@ -88,10 +104,14 @@ export const signup = async (req, res) => {
 
     if (insertErr) throw insertErr
 
-    // Send OTP via email
-    await sendOtpEmail(email.toLowerCase(), fullName, otp)
+    // Send OTP via email without leaking delivery errors / account existence
+    try {
+      await sendEmailFn(emailLower, trimmedName, otp)
+    } catch (emailErr) {
+      console.error('Signup email delivery error:', emailErr?.message || emailErr)
+    }
 
-    return res.status(200).json({ message: 'OTP verification code sent to your email.' })
+    return res.status(200).json({ message: SIGNUP_GENERIC_MESSAGE })
   } catch (err) {
     console.error('Signup error:', err)
     return res.status(500).json({ message: 'Server error during signup.' })
@@ -107,18 +127,18 @@ export const verifyOtp = async (req, res) => {
       return res.status(400).json({ message: 'Email and verification code are required.' })
     }
 
-    const emailLower = email.toLowerCase()
+    const emailLower = normalizeEmail(email)
 
     // 1. Delete expired OTP records for this email
     const now = new Date().toISOString()
-    await supabase
+    await dbClient
       .from('otp_verifications')
       .delete()
       .eq('email', emailLower)
       .lt('expires_at', now)
 
     // 2. Retrieve OTP verification record
-    const { data: verificationRecord, error: fetchErr } = await supabase
+    const { data: verificationRecord, error: fetchErr } = await dbClient
       .from('otp_verifications')
       .select('*')
       .eq('email', emailLower)
@@ -126,14 +146,14 @@ export const verifyOtp = async (req, res) => {
 
     if (fetchErr) throw fetchErr
 
-    if (!verificationRecord) {
-      return res.status(400).json({ message: 'Verification request expired or not found. Please register again.' })
+    if (!verificationRecord || verificationRecord.full_name === 'PASSWORD_RESET') {
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 3. Check verification attempts
     if (verificationRecord.verification_attempts >= 5) {
-      await supabase.from('otp_verifications').delete().eq('email', emailLower)
-      return res.status(400).json({ message: 'Too many failed verification attempts. Please sign up again.' })
+      await dbClient.from('otp_verifications').delete().eq('email', emailLower)
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 4. Compare OTP
@@ -142,16 +162,16 @@ export const verifyOtp = async (req, res) => {
     if (!isMatch) {
       // Increment attempts
       const newAttempts = verificationRecord.verification_attempts + 1
-      await supabase
+      await dbClient
         .from('otp_verifications')
         .update({ verification_attempts: newAttempts })
         .eq('id', verificationRecord.id)
 
-      return res.status(400).json({ message: 'Invalid verification code.' })
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 5. Create user record
-    const { error: createUserErr } = await supabase
+    const { error: createUserErr } = await dbClient
       .from('users')
       .insert([
         {
@@ -164,7 +184,7 @@ export const verifyOtp = async (req, res) => {
     if (createUserErr) throw createUserErr
 
     // 6. Delete OTP verification record immediately on success
-    await supabase.from('otp_verifications').delete().eq('email', emailLower)
+    await dbClient.from('otp_verifications').delete().eq('email', emailLower)
 
     return res.status(200).json({ message: 'Verification successful. You can now log in.' })
   } catch (err) {
@@ -178,14 +198,14 @@ export const resendOtp = async (req, res) => {
   try {
     const { email } = req.body
 
-    if (!email) {
+    if (!email || typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ message: 'Email address is required.' })
     }
 
-    const emailLower = email.toLowerCase()
+    const emailLower = normalizeEmail(email)
 
     // Check if email already registered
-    const { data: existingUser, error: checkErr } = await supabase
+    const { data: existingUser, error: checkErr } = await dbClient
       .from('users')
       .select('id')
       .eq('email', emailLower)
@@ -194,11 +214,13 @@ export const resendOtp = async (req, res) => {
     if (checkErr) throw checkErr
 
     if (existingUser) {
-      return res.status(400).json({ message: 'Email already registered.' })
+      // Equalize local CPU hashing work without exposing registered status or sending OTP
+      await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10)
+      return res.status(200).json({ message: RESEND_OTP_GENERIC_MESSAGE })
     }
 
     // Fetch active verification record
-    const { data: verificationRecord, error: fetchErr } = await supabase
+    const { data: verificationRecord, error: fetchErr } = await dbClient
       .from('otp_verifications')
       .select('*')
       .eq('email', emailLower)
@@ -206,8 +228,10 @@ export const resendOtp = async (req, res) => {
 
     if (fetchErr) throw fetchErr
 
-    if (!verificationRecord) {
-      return res.status(400).json({ message: 'No pending verification found. Please register first.' })
+    if (!verificationRecord || verificationRecord.full_name === 'PASSWORD_RESET') {
+      // Equalize local CPU hashing work without exposing absence of pending verification
+      await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10)
+      return res.status(200).json({ message: RESEND_OTP_GENERIC_MESSAGE })
     }
 
     // Generate new OTP
@@ -216,7 +240,7 @@ export const resendOtp = async (req, res) => {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
 
     // Update DB record
-    const { error: updateErr } = await supabase
+    const { error: updateErr } = await dbClient
       .from('otp_verifications')
       .update({
         otp_hash: otpHash,
@@ -227,10 +251,14 @@ export const resendOtp = async (req, res) => {
 
     if (updateErr) throw updateErr
 
-    // Send email
-    await sendOtpEmail(emailLower, verificationRecord.full_name, otp)
+    // Send email without leaking delivery errors / account existence
+    try {
+      await sendEmailFn(emailLower, verificationRecord.full_name, otp)
+    } catch (emailErr) {
+      console.error('Resend OTP email delivery error:', emailErr?.message || emailErr)
+    }
 
-    return res.status(200).json({ message: 'New verification code sent to your email.' })
+    return res.status(200).json({ message: RESEND_OTP_GENERIC_MESSAGE })
   } catch (err) {
     console.error('Resend OTP error:', err)
     return res.status(500).json({ message: 'Server error while resending verification code.' })
@@ -439,13 +467,13 @@ export const resetPassword = async (req, res) => {
     if (fetchErr) throw fetchErr
 
     if (!verificationRecord || verificationRecord.full_name !== 'PASSWORD_RESET') {
-      return res.status(400).json({ message: 'Verification request expired or not found. Please try again.' })
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 3. Check attempts
     if (verificationRecord.verification_attempts >= 5) {
       await dbClient.from('otp_verifications').delete().eq('email', emailLower)
-      return res.status(400).json({ message: 'Too many failed verification attempts. Please try again.' })
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 4. Compare OTP
@@ -458,7 +486,7 @@ export const resetPassword = async (req, res) => {
         .update({ verification_attempts: newAttempts })
         .eq('id', verificationRecord.id)
 
-      return res.status(400).json({ message: 'Invalid verification code.' })
+      return res.status(400).json({ message: INVALID_OTP_GENERIC_MESSAGE })
     }
 
     // 5. Update user password
