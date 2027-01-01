@@ -23,5 +23,9 @@ ALTER TABLE public.meetings
 -- Partial index for fast startup/background reconciliation of active locked or unsynced meetings
 CREATE INDEX IF NOT EXISTS idx_meetings_mute_all_active
   ON public.meetings (meeting_id)
-  WHERE (mute_all_enabled = true OR mute_all_synced_version < mute_all_version)
-    AND meeting_status <> 'Ended';
+  WHERE (
+    mute_all_enabled = true
+    OR mute_all_version > 0
+    OR mute_all_synced_version < mute_all_version
+  )
+  AND meeting_status <> 'Ended';

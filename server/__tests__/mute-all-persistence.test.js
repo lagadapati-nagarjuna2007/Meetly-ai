@@ -412,6 +412,9 @@ describe('Meetly AI — Persistent Mute All Security State', () => {
     assert.match(sql, /ADD COLUMN IF NOT EXISTS mute_all_version BIGINT NOT NULL DEFAULT 0/i)
     assert.match(sql, /ADD COLUMN IF NOT EXISTS mute_all_synced_version BIGINT NOT NULL DEFAULT 0/i)
     assert.match(sql, /CREATE INDEX IF NOT EXISTS idx_meetings_mute_all_active/i)
+    assert.match(sql, /mute_all_enabled\s*=\s*true/i)
+    assert.match(sql, /mute_all_version\s*>\s*0/i)
+    assert.match(sql, /mute_all_synced_version\s*<\s*mute_all_version/i)
 
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server/server.js'), 'utf8')
     assert.ok(serverSrc.includes('startMuteAllReconciliationWorker()'))
