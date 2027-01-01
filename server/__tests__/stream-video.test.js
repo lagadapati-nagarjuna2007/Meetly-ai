@@ -148,10 +148,15 @@ describe('Meetly AI — Stream Video Backend Integration Tests', () => {
         const spoofedUserId = 'attacker-supplied-user-9999'
 
         // Unit check on generateStreamUserToken
+        const beforeSec = Math.floor(Date.now() / 1000)
         const directToken = generateStreamUserToken(verifiedUserId, { validityInSeconds: 1800 })
+        const afterSec = Math.floor(Date.now() / 1000)
         const decodedDirect = jwt.verify(directToken, TEST_API_SECRET)
         assert.equal(decodedDirect.user_id, verifiedUserId)
-        assert.equal(decodedDirect.exp - decodedDirect.iat, 1800)
+        // iat is backdated 60s for clock-skew leeway; exp preserves full 1800s validity from now
+        assert.ok(decodedDirect.iat >= beforeSec - 60 && decodedDirect.iat <= afterSec - 60)
+        assert.ok(decodedDirect.exp >= beforeSec + 1800 && decodedDirect.exp <= afterSec + 1800)
+        assert.equal(decodedDirect.exp - decodedDirect.iat, 1860)
 
         // HTTP endpoint check
         const meetlyJwt = jwt.sign({ id: verifiedUserId, email: 'alice@meetly.ai' }, TEST_JWT_SECRET, {
@@ -390,5 +395,28 @@ describe('Meetly AI — Stream Video Backend Integration Tests', () => {
         }
       }
     )
+  })
+
+  it('8. Backdates JWT iat by 60 seconds and preserves full validity from now without caching', () => {
+    const before = Math.floor(Date.now() / 1000)
+    const token1 = generateStreamUserToken('clock-skew-user', {
+      validityInSeconds: 3600,
+      configOverrides: { apiKey: TEST_API_KEY, apiSecret: TEST_API_SECRET }
+    })
+    const after = Math.floor(Date.now() / 1000)
+
+    const decoded = jwt.verify(token1, TEST_API_SECRET)
+    assert.equal(decoded.user_id, 'clock-skew-user')
+    assert.ok(decoded.iat >= before - 60 && decoded.iat <= after - 60, `Expected iat ~ now-60, got ${decoded.iat}`)
+    assert.ok(decoded.exp >= before + 3600 && decoded.exp <= after + 3600, `Expected exp ~ now+3600, got ${decoded.exp}`)
+    assert.equal(decoded.exp - decoded.iat, 3660)
+
+    // Ensure fresh token generation (no caching)
+    const token2 = generateStreamUserToken('other-user', {
+      validityInSeconds: 3600,
+      configOverrides: { apiKey: TEST_API_KEY, apiSecret: TEST_API_SECRET }
+    })
+    assert.notEqual(token1, token2)
+    assert.equal(jwt.verify(token2, TEST_API_SECRET).user_id, 'other-user')
   })
 })

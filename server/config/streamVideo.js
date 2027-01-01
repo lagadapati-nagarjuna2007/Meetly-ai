@@ -278,9 +278,13 @@ export const generateStreamUserToken = (userId, options = {}) => {
   const client = options.client || getStreamClient(options)
 
   try {
+    const now = Math.floor(Date.now() / 1000)
+    const iat = now - 60
+    const exp = now + Math.floor(validityInSeconds)
     return client.generateUserToken({
       user_id: normalizedUserId,
-      validity_in_seconds: Math.floor(validityInSeconds)
+      iat,
+      exp
     })
   } catch (err) {
     const wrapped = new Error('Stream Video error: Failed to generate user token.')
