@@ -413,6 +413,7 @@ export const extractSocketAuthUser = (socket, explicitToken = null) => {
     return {
       userId: decoded?.id || null,
       email: decoded?.email || null,
+      name: typeof decoded?.name === 'string' && decoded.name.trim() ? decoded.name.trim() : null,
       authenticated: Boolean(decoded?.id)
     }
   } catch {
@@ -426,6 +427,73 @@ export const resolveVerifiedSocketUserId = (socket, explicitToken = null) => {
     return null
   }
   return authResult.userId
+}
+
+export const resolveVerifiedPresenceEvent = ({ socket, data }) => {
+  const verified = socket?.data?.verifiedMeeting
+  if (!verified || !verified.roomName || !verified.userId) {
+    return null
+  }
+  if (!data || typeof data.roomName !== 'string' || data.roomName !== verified.roomName) {
+    return null
+  }
+  return {
+    roomName: verified.roomName,
+    identity: String(verified.userId),
+    senderName:
+      typeof verified.userName === 'string' && verified.userName.trim()
+        ? verified.userName.trim()
+        : 'Participant'
+  }
+}
+
+export const registerPresenceEventHandlers = ({ socket, io }) => {
+  // Typing state broadcasting (strictly derived from verified socket identity & room)
+  socket.on('typing', (data) => {
+    const ctx = resolveVerifiedPresenceEvent({ socket, data })
+    if (!ctx) return
+    socket.to(ctx.roomName).emit('typing', {
+      name: ctx.senderName,
+      userId: ctx.identity,
+      isTyping: Boolean(data?.isTyping)
+    })
+  })
+
+  // Reaction broadcasting (strictly derived from verified socket identity & room)
+  socket.on('send_reaction', (data) => {
+    const ctx = resolveVerifiedPresenceEvent({ socket, data })
+    if (!ctx) return
+    const reaction = typeof data?.reaction === 'string' ? data.reaction.trim().slice(0, 32) : ''
+    if (!reaction) return
+    io.to(ctx.roomName).emit('participant_reaction', {
+      identity: ctx.identity,
+      senderName: ctx.senderName,
+      reaction
+    })
+  })
+
+  // Raise hand broadcasting (strictly derived from verified socket identity & room)
+  socket.on('toggle_raise_hand', (data) => {
+    const ctx = resolveVerifiedPresenceEvent({ socket, data })
+    if (!ctx) return
+    io.to(ctx.roomName).emit('participant_raise_hand', {
+      identity: ctx.identity,
+      senderName: ctx.senderName,
+      raised: Boolean(data?.raised)
+    })
+  })
+
+  // Status change broadcasting (strictly derived from verified socket identity & room)
+  socket.on('toggle_status', (data) => {
+    const ctx = resolveVerifiedPresenceEvent({ socket, data })
+    if (!ctx) return
+    const status = typeof data?.status === 'string' ? data.status.trim().slice(0, 32) : null
+    io.to(ctx.roomName).emit('participant_status_change', {
+      identity: ctx.identity,
+      senderName: ctx.senderName,
+      status
+    })
+  })
 }
 
 /**
@@ -644,10 +712,12 @@ if (io) {
           })
 
           if (restored.authorized) {
+            const authMeta = extractSocketAuthUser(socket, explicitToken)
             socket.data.verifiedMeeting = {
               roomName,
               meetingId: meeting.meeting_id,
               userId: joinedUserId,
+              userName: authMeta.name || 'Participant',
               isHost: restored.isHost,
               meeting
             }
@@ -791,10 +861,12 @@ if (io) {
       currentUserId = verified.userId
       socket.join(roomName)
       addSocketPresence(roomName, verified.userId, socket.id)
+      const authMeta = extractSocketAuthUser(socket, explicitToken)
       socket.data.verifiedMeeting = {
         roomName,
         meetingId: verified.meeting.meeting_id,
         userId: verified.userId,
+        userName: authMeta.name || 'Participant',
         isHost: verified.isHost,
         meeting: verified.meeting
       }
@@ -1037,52 +1109,7 @@ if (io) {
     }
   })
 
-  // Typing state broadcasting (scoped to socket's joined room)
-  socket.on('typing', (data) => {
-    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
-    if (targetRoom && data?.roomName === targetRoom) {
-      socket.to(targetRoom).emit('typing', {
-        name: data.name,
-        isTyping: data.isTyping
-      })
-    }
-  })
-
-  // Reaction broadcasting (scoped to socket's joined room)
-  socket.on('send_reaction', (data) => {
-    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
-    if (targetRoom && data?.roomName === targetRoom) {
-      io.to(targetRoom).emit('participant_reaction', {
-        identity: data.identity,
-        senderName: data.senderName,
-        reaction: data.reaction
-      })
-    }
-  })
-
-  // Raise hand broadcasting (scoped to socket's joined room)
-  socket.on('toggle_raise_hand', (data) => {
-    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
-    if (targetRoom && data?.roomName === targetRoom) {
-      io.to(targetRoom).emit('participant_raise_hand', {
-        identity: data.identity,
-        senderName: data.senderName,
-        raised: data.raised
-      })
-    }
-  })
-
-  // Status change broadcasting (scoped to socket's joined room)
-  socket.on('toggle_status', (data) => {
-    const targetRoom = socket.data?.verifiedMeeting?.roomName || currentRoom
-    if (targetRoom && data?.roomName === targetRoom) {
-      io.to(targetRoom).emit('participant_status_change', {
-        identity: data.identity,
-        senderName: data.senderName,
-        status: data.status
-      })
-    }
-  })
+  registerPresenceEventHandlers({ socket, io })
 
   // Socket Disconnect — multi-socket-aware with grace period + race-safe host transfer
   socket.on('disconnect', () => {
