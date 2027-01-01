@@ -1293,14 +1293,154 @@ export const lockMeeting = async (req, res) => {
   }
 }
 
+const MEETING_DETAILS_SELECT_COLUMNS = [
+  'meeting_id',
+  'meeting_title',
+  'meeting_code',
+  'room_name',
+  'meeting_type',
+  'meeting_status',
+  'host_id',
+  'assigned_host_id',
+  'active_host_id',
+  'auto_admit',
+  'enable_ai_analyzer',
+  'enable_ai_attendance',
+  'duration_minutes',
+  'started_at',
+  'scheduled_end_time',
+  'ended_at',
+  'extension_count',
+  'extension_used',
+  'is_deleted',
+  'created_at',
+  'updated_at',
+  'host:host_id ( full_name )'
+].join(', ')
+
+const PARTICIPANT_HOST_SELECT_COLUMNS = `
+  participant_id,
+  meeting_id,
+  user_id,
+  participant_status,
+  joined_at,
+  left_at,
+  user:user_id ( full_name, email )
+`
+
+const PARTICIPANT_MEMBER_SELECT_COLUMNS = `
+  participant_id,
+  meeting_id,
+  user_id,
+  participant_status,
+  joined_at,
+  left_at,
+  user:user_id ( full_name )
+`
+
+const ACTIVE_PARTICIPANT_STATUSES = ['joined', 'active', 'disconnected']
+const HISTORICAL_PARTICIPANT_STATUSES = ['joined', 'active', 'disconnected', 'left']
+
+const sanitizeMeetingForResponse = (meeting, { activeHostId, muteAllEnabled }) => ({
+  meeting_id: meeting.meeting_id,
+  meeting_title: meeting.meeting_title,
+  meeting_code: meeting.meeting_code,
+  room_name: meeting.room_name,
+  meeting_type: meeting.meeting_type,
+  meeting_status: meeting.meeting_status,
+  host_id: meeting.host_id,
+  assigned_host_id: meeting.assigned_host_id || null,
+  active_host_id: activeHostId,
+  auto_admit: meeting.auto_admit,
+  enable_ai_analyzer: meeting.enable_ai_analyzer,
+  enable_ai_attendance: meeting.enable_ai_attendance,
+  duration_minutes: meeting.duration_minutes,
+  started_at: meeting.started_at,
+  scheduled_end_time: meeting.scheduled_end_time,
+  ended_at: meeting.ended_at,
+  extension_count: meeting.extension_count || 0,
+  extension_used: Boolean(meeting.extension_used),
+  is_deleted: meeting.is_deleted,
+  created_at: meeting.created_at,
+  updated_at: meeting.updated_at,
+  mute_all_enabled: muteAllEnabled,
+  host: meeting.host ? { full_name: meeting.host.full_name || null } : null
+})
+
+const sanitizeParticipantForResponse = (row, { includeEmail = false } = {}) => {
+  if (!row) return null
+  const userObj = row.user
+    ? (includeEmail
+        ? { full_name: row.user.full_name || null, email: row.user.email || null }
+        : { full_name: row.user.full_name || null })
+    : null
+
+  return {
+    participant_id: row.participant_id,
+    meeting_id: row.meeting_id,
+    user_id: row.user_id,
+    participant_status: row.participant_status,
+    joined_at: row.joined_at,
+    left_at: row.left_at,
+    user: userObj
+  }
+}
+
+const authorizeMeetingReader = async (meeting, userId) => {
+  if (!userId || typeof userId !== 'string' || !userId.trim()) {
+    return { authorized: false, status: 401, message: 'Authentication required.', isHost: false }
+  }
+
+  const callerLower = userId.trim().toLowerCase()
+  const originalHostLower = String(meeting.host_id || '').trim().toLowerCase()
+  const activeHostLower = meeting.active_host_id
+    ? String(meeting.active_host_id).trim().toLowerCase()
+    : originalHostLower
+
+  const isOriginalHost = Boolean(originalHostLower) && callerLower === originalHostLower
+  const isActiveHost = Boolean(activeHostLower) && callerLower === activeHostLower
+
+  if (isOriginalHost || isActiveHost) {
+    return { authorized: true, isHost: true, isOriginalHost, isActiveHost }
+  }
+
+  const { data: participant, error: partAuthErr } = await supabase
+    .from('participants')
+    .select('participant_id, participant_status')
+    .eq('meeting_id', meeting.meeting_id)
+    .eq('user_id', userId.trim())
+    .maybeSingle()
+
+  if (partAuthErr) throw partAuthErr
+
+  const allowedStatuses = meeting.meeting_status === 'Ended'
+    ? HISTORICAL_PARTICIPANT_STATUSES
+    : ACTIVE_PARTICIPANT_STATUSES
+
+  if (!participant || !allowedStatuses.includes(participant.participant_status)) {
+    return {
+      authorized: false,
+      status: 403,
+      message: 'Access denied. Only hosts or admitted participants can view this meeting.',
+      isHost: false
+    }
+  }
+
+  return { authorized: true, isHost: false, isOriginalHost: false, isActiveHost: false }
+}
+
 // 7. GET MEETING DETAILS
 export const getMeetingDetails = async (req, res) => {
   try {
-    const { meetingId } = req.params
+    const meetingId = req.params.meetingId || req.params.id
+    if (!meetingId || !String(meetingId).trim()) {
+      return res.status(400).json({ message: 'Meeting identifier is required.' })
+    }
 
-    const query = isUuid(meetingId)
-      ? supabase.from('meetings').select('*, host:host_id ( full_name )').eq('meeting_id', meetingId)
-      : supabase.from('meetings').select('*, host:host_id ( full_name )').eq('meeting_code', meetingId.trim().toUpperCase())
+    const cleanId = String(meetingId).trim()
+    const query = isUuid(cleanId)
+      ? supabase.from('meetings').select(MEETING_DETAILS_SELECT_COLUMNS).eq('meeting_id', cleanId)
+      : supabase.from('meetings').select(MEETING_DETAILS_SELECT_COLUMNS).eq('meeting_code', cleanId.toUpperCase())
 
     const { data: meeting, error: fetchErr } = await query.maybeSingle()
 
@@ -1310,12 +1450,18 @@ export const getMeetingDetails = async (req, res) => {
       return res.status(404).json({ message: 'Meeting not found.' })
     }
 
+    const auth = await authorizeMeetingReader(meeting, req.user?.id)
+    if (!auth.authorized) {
+      return res.status(auth.status).json({ message: auth.message })
+    }
+
+    const participantSelect = auth.isHost
+      ? PARTICIPANT_HOST_SELECT_COLUMNS
+      : PARTICIPANT_MEMBER_SELECT_COLUMNS
+
     const { data: participants, error: partErr } = await supabase
       .from('participants')
-      .select(`
-        *,
-        user:user_id ( full_name, email )
-      `)
+      .select(participantSelect)
       .eq('meeting_id', meeting.meeting_id)
 
     if (partErr) throw partErr
@@ -1329,15 +1475,10 @@ export const getMeetingDetails = async (req, res) => {
     console.log(`[MEETING DETAILS DEBUG]\nmeeting_id: ${meeting.meeting_id}\nhost_id: ${meeting.host_id}\nassigned_host_id: ${meeting.assigned_host_id}\nactive_host_id: ${activeHostId}`)
 
     return res.status(200).json({
-      meeting: {
-        ...meeting,
-        active_host_id: activeHostId,
-        assigned_host_id: meeting.assigned_host_id || null,
-        mute_all_enabled: muteAllEnabled,
-        extension_count: meeting.extension_count || 0,
-        extension_used: Boolean(meeting.extension_used)
-      },
-      participants
+      meeting: sanitizeMeetingForResponse(meeting, { activeHostId, muteAllEnabled }),
+      participants: (participants || []).map((row) =>
+        sanitizeParticipantForResponse(row, { includeEmail: auth.isHost })
+      )
     })
   } catch (err) {
     console.error('Get meeting details error:', err)
@@ -1349,10 +1490,14 @@ export const getMeetingDetails = async (req, res) => {
 export const getMeetingParticipants = async (req, res) => {
   try {
     const { meetingId } = req.params
+    if (!meetingId || !String(meetingId).trim()) {
+      return res.status(400).json({ message: 'Meeting identifier is required.' })
+    }
 
-    const query = isUuid(meetingId)
-      ? supabase.from('meetings').select('meeting_id').eq('meeting_id', meetingId)
-      : supabase.from('meetings').select('meeting_id').eq('meeting_code', meetingId.trim().toUpperCase())
+    const cleanId = String(meetingId).trim()
+    const query = isUuid(cleanId)
+      ? supabase.from('meetings').select('meeting_id, host_id, active_host_id, meeting_status').eq('meeting_id', cleanId)
+      : supabase.from('meetings').select('meeting_id, host_id, active_host_id, meeting_status').eq('meeting_code', cleanId.toUpperCase())
 
     const { data: meeting, error: fetchErr } = await query.maybeSingle()
 
@@ -1362,17 +1507,27 @@ export const getMeetingParticipants = async (req, res) => {
       return res.status(404).json({ message: 'Meeting not found.' })
     }
 
+    const auth = await authorizeMeetingReader(meeting, req.user?.id)
+    if (!auth.authorized) {
+      return res.status(auth.status).json({ message: auth.message })
+    }
+
+    const participantSelect = auth.isHost
+      ? PARTICIPANT_HOST_SELECT_COLUMNS
+      : PARTICIPANT_MEMBER_SELECT_COLUMNS
+
     const { data: participants, error: partErr } = await supabase
       .from('participants')
-      .select(`
-        *,
-        user:user_id ( full_name, email )
-      `)
+      .select(participantSelect)
       .eq('meeting_id', meeting.meeting_id)
 
     if (partErr) throw partErr
 
-    return res.status(200).json(participants)
+    return res.status(200).json(
+      (participants || []).map((row) =>
+        sanitizeParticipantForResponse(row, { includeEmail: auth.isHost })
+      )
+    )
   } catch (err) {
     console.error('Get participants list error:', err)
     return res.status(500).json({ message: 'Server error retrieving participants list.' })
