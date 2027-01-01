@@ -13,6 +13,7 @@ import { STREAM_PERMISSIONS } from './streamPermissionUtils'
  */
 export function StreamPermissionControls({
   canModerate = false,
+  hideHostPanel = false,
   screenShareStatus = 'none',
   showScreenShareConfirm = false,
   screenShareRequestLoading = false,
@@ -28,6 +29,9 @@ export function StreamPermissionControls({
 }) {
   // ── Host Moderation View (Screen-Share Requests Only) ──────────
   if (canModerate) {
+    if (hideHostPanel) {
+      return null
+    }
     const hasPending = Array.isArray(pendingHostRequests) && pendingHostRequests.length > 0
     const hasApproved = Array.isArray(approvedParticipants) && approvedParticipants.length > 0
 

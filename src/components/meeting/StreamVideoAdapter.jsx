@@ -862,10 +862,16 @@ export function StreamVideoInner({
         fetchWaitingRequests={fetchWaitingRequests}
         isIntentionalLeaveRef={isIntentionalLeaveRef}
         dbParticipants={dbParticipants}
+        screenSharePendingRequests={pendingPermissionRequests}
+        screenShareApprovedParticipants={approvedParticipants}
+        onApproveScreenShare={handleApprovePermission}
+        onRejectScreenShare={handleRejectPermission}
+        onRevokeScreenShare={handleRevokePermission}
       />
       <div className="fixed bottom-24 right-4 z-40 pointer-events-auto">
         <StreamPermissionControls
-          canModerate={isHost || canModerate}
+          canModerate={isActiveHost || canModerate}
+          hideHostPanel={true}
           screenShareStatus={screenShareStatus}
           showScreenShareConfirm={showScreenShareConfirm}
           screenShareRequestLoading={screenShareRequestLoading}

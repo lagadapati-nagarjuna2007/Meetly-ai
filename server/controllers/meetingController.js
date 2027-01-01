@@ -16,6 +16,7 @@ import {
   addStreamCallMember,
   getStreamClient,
   moderateStreamParticipant,
+  transferStreamHostPermissions,
   STREAM_CALL_TYPE
 } from '../config/streamVideo.js'
 
@@ -48,7 +49,8 @@ let streamMeetingService = {
   deriveCallId: deriveStreamCallId,
   createHostCall: defaultCreateHostCall,
   addMember: addStreamCallMember,
-  moderateParticipant: moderateStreamParticipant
+  moderateParticipant: moderateStreamParticipant,
+  transferHostPermissions: transferStreamHostPermissions
 }
 
 export const setStreamMeetingService = (service) => {
@@ -61,7 +63,8 @@ export const resetStreamMeetingService = () => {
     deriveCallId: deriveStreamCallId,
     createHostCall: defaultCreateHostCall,
     addMember: addStreamCallMember,
-    moderateParticipant: moderateStreamParticipant
+    moderateParticipant: moderateStreamParticipant,
+    transferHostPermissions: transferStreamHostPermissions
   }
 }
 
@@ -809,8 +812,8 @@ export const leaveMeeting = async (req, res) => {
     }
 
     const query = isUuid(meetingId)
-      ? supabase.from('meetings').select('meeting_id, meeting_code, room_name').eq('meeting_id', meetingId)
-      : supabase.from('meetings').select('meeting_id, meeting_code, room_name').eq('meeting_code', meetingId.trim().toUpperCase())
+      ? supabase.from('meetings').select('meeting_id, meeting_code, room_name, host_id, assigned_host_id, active_host_id, meeting_status').eq('meeting_id', meetingId)
+      : supabase.from('meetings').select('meeting_id, meeting_code, room_name, host_id, assigned_host_id, active_host_id, meeting_status').eq('meeting_code', meetingId.trim().toUpperCase())
 
     const { data: meeting, error: fetchErr } = await query.maybeSingle()
 
@@ -834,18 +837,116 @@ export const leaveMeeting = async (req, res) => {
 
     console.log(`[Leave] User ${req.user.id} left meeting ${meeting.meeting_id}`)
 
-    // Check if 0 active/joined participants remain in meeting
+    // Check remaining joined participants
     const { data: remaining } = await supabase
       .from('participants')
-      .select('participant_id')
+      .select('participant_id, user_id, joined_at')
       .eq('meeting_id', meeting.meeting_id)
       .eq('participant_status', 'joined')
+
+    // Intentional departure host transfer:
+    // If the leaving user is the current Active Host (distinct from temporary network disconnect
+    // which uses Socket.IO 30s grace period), transfer immediately to the designated host
+    // (or safely fall back to the earliest eligible remaining participant).
+    let transferredToHostId = null
+    const leavingLower = String(req.user.id || '').trim().toLowerCase()
+    const currentActiveHostId = meeting.active_host_id || meeting.host_id
+    const currentActiveLower = String(currentActiveHostId || '').trim().toLowerCase()
+
+    if (
+      meeting.meeting_status !== 'Ended' &&
+      meeting.meeting_status !== 'Locked' &&
+      currentActiveLower &&
+      leavingLower === currentActiveLower &&
+      Array.isArray(remaining) &&
+      remaining.length > 0
+    ) {
+      const roomUserSockets = req.app?.get?.('roomUserSockets')
+      const isSocketConnected = (uid) => {
+        if (!roomUserSockets || !meeting.room_name) return true
+        const userMap = roomUserSockets.get(meeting.room_name)
+        if (!userMap) return true
+        const sockets = userMap.get(String(uid || '').trim().toLowerCase())
+        return Boolean(sockets && sockets.size > 0)
+      }
+
+      const assignedId = meeting.assigned_host_id ? String(meeting.assigned_host_id).trim() : null
+      const assignedRemaining = assignedId
+        ? remaining.find((p) => String(p.user_id || '').trim().toLowerCase() === assignedId.toLowerCase())
+        : null
+
+      if (assignedRemaining && isSocketConnected(assignedRemaining.user_id)) {
+        transferredToHostId = assignedRemaining.user_id
+        console.log(`[Leave HostTransfer] Intentional leave: transferring active host to designated host ${transferredToHostId}`)
+      } else {
+        // Designated host unavailable — safely pick earliest eligible remaining connected participant
+        const sorted = [...remaining].sort((a, b) =>
+          new Date(a.joined_at || 0).getTime() - new Date(b.joined_at || 0).getTime()
+        )
+        const fallback = sorted.find(
+          (p) =>
+            p.user_id &&
+            String(p.user_id).trim().toLowerCase() !== leavingLower &&
+            isSocketConnected(p.user_id)
+        )
+        if (fallback) {
+          transferredToHostId = fallback.user_id
+          console.log(`[Leave HostTransfer] Designated host unavailable; safely transferring active host to ${transferredToHostId}`)
+        }
+      }
+
+      if (transferredToHostId) {
+        const { error: transferErr } = await supabase
+          .from('meetings')
+          .update({ active_host_id: transferredToHostId, updated_at: now })
+          .eq('meeting_id', meeting.meeting_id)
+
+        if (!transferErr) {
+          if (streamMeetingService.isConfigured() && typeof streamMeetingService.transferHostPermissions === 'function') {
+            const callId = streamMeetingService.deriveCallId(meeting)
+            if (callId) {
+              streamMeetingService.transferHostPermissions({
+                callId,
+                previousHostId: req.user.id,
+                newHostId: transferredToHostId
+              }).catch((streamErr) => {
+                console.warn('[Leave HostTransfer] Stream permission sync warning:', streamErr?.code || streamErr?.message)
+              })
+            }
+          }
+
+          const io = req.app?.get?.('io')
+          if (io && meeting.room_name) {
+            const { data: newHostUser } = await supabase
+              .from('users')
+              .select('full_name')
+              .eq('id', transferredToHostId)
+              .maybeSingle()
+
+            io.to(meeting.room_name).emit('active_host_changed', {
+              originalHostId: meeting.host_id,
+              assignedHostId: meeting.assigned_host_id || null,
+              activeHostId: transferredToHostId,
+              activeHostName: newHostUser?.full_name || transferredToHostId,
+              reason: 'intentional_leave'
+            })
+          }
+        } else {
+          console.warn('[Leave HostTransfer] Failed to update active_host_id:', transferErr.message)
+          transferredToHostId = null
+        }
+      }
+    }
 
     if (!remaining || remaining.length === 0) {
       scheduleCleanup(meeting.meeting_id, meeting.meeting_code, meeting.room_name)
     }
 
-    return res.status(200).json({ success: true, message: 'Left meeting successfully.' })
+    return res.status(200).json({
+      success: true,
+      message: 'Left meeting successfully.',
+      active_host_id: transferredToHostId || currentActiveHostId
+    })
   } catch (err) {
     console.error('Leave meeting error:', err)
     return res.status(500).json({ message: 'Server error while leaving meeting.' })

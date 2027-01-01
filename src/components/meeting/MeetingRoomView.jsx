@@ -176,7 +176,12 @@ export default function MeetingRoomView({
   waitingRequests,
   fetchWaitingRequests,
   isIntentionalLeaveRef,
-  dbParticipants = []
+  dbParticipants = [],
+  screenSharePendingRequests = [],
+  screenShareApprovedParticipants = [],
+  onApproveScreenShare,
+  onRejectScreenShare,
+  onRevokeScreenShare
 }) {
   const navigate = useNavigate()
 
@@ -307,6 +312,7 @@ export default function MeetingRoomView({
 
   // ── Host Management UI state ─────────────────────────────────────────────────
   const [showHostPicker, setShowHostPicker] = useState(false)
+  const [selectedHostCandidate, setSelectedHostCandidate] = useState(null)
   const [hostActionLoading, setHostActionLoading] = useState(false)
 
   // ─── AI Attendance State Machine (Face-Presence Intervals) ─────────────────
@@ -3188,18 +3194,28 @@ export default function MeetingRoomView({
                       {/* Assigned Host row */}
                       <div className="flex items-center justify-between p-2.5 bg-white/2 border border-white/5 rounded-xl gap-2">
                         <div className="flex flex-col min-w-0">
-                          <span className="text-[10px] text-gray-400">Assigned Host</span>
+                          <span className="text-[10px] text-gray-400">
+                            Assigned Host
+                            {assignedHostId && String(assignedHostId).trim().toLowerCase() !== String(activeHostId || '').trim().toLowerCase() && (
+                              <span className="ml-1.5 text-[9px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-full">
+                                Next host
+                              </span>
+                            )}
+                          </span>
                           <span className="text-xs font-semibold text-white truncate">
                             {assignedHostId
                               ? (getDisplayNameForUserId(assignedHostId, participants, dbParticipants) || assignedHostId)
-                              : <span className="text-gray-500 font-normal italic">None designated</span>}
+                              : <span className="text-gray-500 font-normal italic">No host designated</span>}
                           </span>
                         </div>
                         <div className="flex gap-1.5 shrink-0">
                           {assignedHostId ? (
                             <>
                               <button
-                                onClick={() => setShowHostPicker(true)}
+                                onClick={() => {
+                                  setSelectedHostCandidate(null)
+                                  setShowHostPicker(true)
+                                }}
                                 disabled={hostActionLoading}
                                 className="px-2 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-[10px] font-bold cursor-pointer transition-all disabled:opacity-50"
                               >
@@ -3207,6 +3223,12 @@ export default function MeetingRoomView({
                               </button>
                               <button
                                 onClick={async () => {
+                                  const assignedIsActive = String(assignedHostId).trim().toLowerCase() === String(activeHostId || '').trim().toLowerCase()
+                                  const confirmMsg = assignedIsActive
+                                    ? 'Revoke this active host assignment and restore the original host as active host?'
+                                    : 'Revoke this pending future host assignment?'
+                                  if (!window.confirm(confirmMsg)) return
+
                                   setHostActionLoading(true)
                                   try {
                                     const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
@@ -3218,21 +3240,17 @@ export default function MeetingRoomView({
                                     )
                                     const data = await res.json()
                                     if (!res.ok) {
-                                      showToast(data.message || 'Failed to remove assigned host.', 'error')
+                                      showToast(data.message || 'Failed to revoke host assignment.', 'error')
                                     } else {
-                                      setMeetingData((prev) => {
-                                        const next = prev ? {
-                                          ...prev,
-                                          assigned_host_id: null,
-                                          active_host_id: data.active_host_id || prev.host_id
-                                        } : null
-                                        console.log(`[HOST UI STATE] immediately after removeAssignedHost click meetingData update\nhost_id: ${next?.host_id}\nassigned_host_id: ${next?.assigned_host_id}\nactive_host_id: ${next?.active_host_id}`)
-                                        return next
-                                      })
-                                      showToast(data.message || 'Assigned Host designation has been removed.', 'success')
+                                      setMeetingData((prev) => prev ? {
+                                        ...prev,
+                                        assigned_host_id: null,
+                                        active_host_id: data.active_host_id || prev.host_id
+                                      } : null)
+                                      showToast(data.message || 'Host assignment revoked.', 'success')
                                     }
                                   } catch {
-                                    showToast('Error removing assigned host.', 'error')
+                                    showToast('Error revoking host assignment.', 'error')
                                   } finally {
                                     setHostActionLoading(false)
                                   }
@@ -3240,12 +3258,15 @@ export default function MeetingRoomView({
                                 disabled={hostActionLoading}
                                 className="px-2 py-1 bg-red-700 hover:bg-red-600 text-white rounded text-[10px] font-bold cursor-pointer transition-all disabled:opacity-50"
                               >
-                                Remove
+                                Revoke Assignment
                               </button>
                             </>
                           ) : (
                             <button
-                              onClick={() => setShowHostPicker(true)}
+                              onClick={() => {
+                                setSelectedHostCandidate(null)
+                                setShowHostPicker(true)
+                              }}
                               disabled={hostActionLoading}
                               className="px-2.5 py-1 bg-purple-700 hover:bg-purple-600 text-white rounded text-[10px] font-bold cursor-pointer transition-all disabled:opacity-50"
                             >
@@ -3255,108 +3276,264 @@ export default function MeetingRoomView({
                         </div>
                       </div>
 
-                      {/* Participant picker */}
+                      {/* Participant picker → Timing choice (Immediately vs Later) */}
                       {showHostPicker && (
                         <div className="flex flex-col gap-1.5 p-2.5 bg-slate-900/60 border border-purple-500/20 rounded-xl">
                           <div className="flex items-center justify-between mb-1">
-                            <span className="text-[10px] text-gray-400 font-semibold">Select a participant as Assigned Host</span>
+                            <span className="text-[10px] text-gray-400 font-semibold">
+                              {selectedHostCandidate
+                                ? `When should ${selectedHostCandidate.name} become host?`
+                                : 'Select an eligible participant'}
+                            </span>
                             <button
-                              onClick={() => setShowHostPicker(false)}
+                              onClick={() => {
+                                setSelectedHostCandidate(null)
+                                setShowHostPicker(false)
+                              }}
                               className="text-gray-500 hover:text-white text-[10px] cursor-pointer"
                             >
                               ✕
                             </button>
                           </div>
-                          {(participants || [])
-                            .filter(p => {
-                              const pUserId = resolveParticipantUserId(p, dbParticipants)
-                              const origHost = String(originalHostId || currentUserId || '').trim().toLowerCase()
-                              return pUserId && pUserId.toLowerCase() !== origHost
-                            })
-                            .map((p) => {
-                              const pUserId = resolveParticipantUserId(p, dbParticipants)
-                              const isCurrentlyAssigned = Boolean(assignedHostId) && Boolean(pUserId) &&
-                                String(pUserId).trim().toLowerCase() === String(assignedHostId).trim().toLowerCase()
-                              return (
-                                <button
-                                  key={p.sid || p.identity || pUserId}
-                                  onClick={async () => {
-                                    const targetUserId = resolveParticipantUserId(p, dbParticipants)
-                                    console.log('[ASSIGN HOST PARTICIPANT DEBUG]', {
-                                      participant: p,
-                                      resolvedUserId: targetUserId,
-                                      userId: p?.userId,
-                                      id: p?.id,
-                                      identity: p?.identity,
-                                      sid: p?.sid,
-                                      name: p?.name,
-                                      metadata: p?.metadata
-                                    })
-                                    if (!targetUserId || !isUuid(targetUserId)) {
-                                      showToast('Could not resolve participant user ID (UUID).', 'error')
-                                      return
-                                    }
-                                    setHostActionLoading(true)
-                                    setShowHostPicker(false)
-                                    try {
-                                      const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
-                                      const headers = { 'Content-Type': 'application/json' }
-                                      if (token) headers['Authorization'] = `Bearer ${token}`
-                                      const res = await fetch(
-                                        `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/meetings/${meetingData.meeting_id}/assign-host`,
-                                        {
-                                          method: 'POST',
-                                          headers,
-                                          credentials: 'include',
-                                          body: JSON.stringify({ userId: targetUserId })
-                                        }
-                                      )
-                                      const data = await res.json()
-                                      if (!res.ok) {
-                                        showToast(data.message || 'Failed to assign host.', 'error')
-                                      } else {
-                                        showToast(data.message || 'Host assigned successfully.', 'success')
-                                        // Update both assigned_host_id AND active_host_id immediately — assigning is an immediate transfer
-                                        setMeetingData((prev) => {
-                                          const next = prev ? {
-                                            ...prev,
-                                            assigned_host_id: targetUserId,
-                                            active_host_id: data.active_host_id || targetUserId
-                                          } : null
-                                          console.log(`[HOST UI STATE] immediately after assignHost click meetingData update\nhost_id: ${next?.host_id}\nassigned_host_id: ${next?.assigned_host_id}\nactive_host_id: ${next?.active_host_id}`)
-                                          return next
-                                        })
+
+                          {selectedHostCandidate ? (
+                            <div className="flex flex-col gap-2">
+                              <button
+                                onClick={async () => {
+                                  const targetUserId = selectedHostCandidate.userId
+                                  setHostActionLoading(true)
+                                  setShowHostPicker(false)
+                                  setSelectedHostCandidate(null)
+                                  try {
+                                    const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
+                                    const headers = { 'Content-Type': 'application/json' }
+                                    if (token) headers['Authorization'] = `Bearer ${token}`
+                                    const res = await fetch(
+                                      `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/meetings/${meetingData.meeting_id}/assign-host`,
+                                      {
+                                        method: 'POST',
+                                        headers,
+                                        credentials: 'include',
+                                        body: JSON.stringify({ userId: targetUserId, mode: 'immediate' })
                                       }
-                                    } catch {
-                                      showToast('Error assigning host.', 'error')
-                                    } finally {
-                                      setHostActionLoading(false)
+                                    )
+                                    const data = await res.json()
+                                    if (!res.ok) {
+                                      showToast(data.message || 'Failed to assign host.', 'error')
+                                    } else {
+                                      showToast(data.message || 'Active host transferred immediately.', 'success')
+                                      setMeetingData((prev) => prev ? {
+                                        ...prev,
+                                        assigned_host_id: targetUserId,
+                                        active_host_id: data.active_host_id || targetUserId
+                                      } : null)
                                     }
-                                  }}
-                                  disabled={hostActionLoading}
-                                  className="flex items-center gap-2 p-2 bg-slate-800/60 hover:bg-slate-700/60 border border-white/5 rounded-lg text-left transition-all cursor-pointer disabled:opacity-50 w-full"
-                                >
-                                  <div className="w-6 h-6 rounded-full bg-purple-700 flex items-center justify-center text-[10px] font-bold text-white shrink-0">
-                                    {(p.name || p.identity || '?')[0].toUpperCase()}
-                                  </div>
-                                  <span className="text-xs text-white font-medium truncate">{p.name || p.identity}</span>
-                                  {isCurrentlyAssigned && (
-                                    <span className="ml-auto text-[9px] text-purple-400 shrink-0">current</span>
-                                  )}
-                                </button>
-                              )
-                            })}
-                          {(participants || []).filter(p => {
-                            const pUserId = resolveParticipantUserId(p, dbParticipants)
-                            const origHost = String(originalHostId || currentUserId || '').trim().toLowerCase()
-                            return pUserId && pUserId.toLowerCase() !== origHost
-                          }).length === 0 && (
-                            <p className="text-[11px] text-gray-500 italic">No other participants in the meeting.</p>
+                                  } catch {
+                                    showToast('Error assigning host.', 'error')
+                                  } finally {
+                                    setHostActionLoading(false)
+                                  }
+                                }}
+                                disabled={hostActionLoading}
+                                className="flex flex-col items-start p-2.5 bg-purple-700/30 hover:bg-purple-600/40 border border-purple-500/30 rounded-lg text-left transition-all cursor-pointer disabled:opacity-50"
+                              >
+                                <span className="text-xs font-bold text-white">Immediately</span>
+                                <span className="text-[10px] text-purple-200/80">Transfer active host right now</span>
+                              </button>
+
+                              <button
+                                onClick={async () => {
+                                  const targetUserId = selectedHostCandidate.userId
+                                  setHostActionLoading(true)
+                                  setShowHostPicker(false)
+                                  setSelectedHostCandidate(null)
+                                  try {
+                                    const token = typeof window !== 'undefined' ? sessionStorage.getItem('meetly_auth_token') : null
+                                    const headers = { 'Content-Type': 'application/json' }
+                                    if (token) headers['Authorization'] = `Bearer ${token}`
+                                    const res = await fetch(
+                                      `${import.meta.env.VITE_API_URL || 'http://localhost:5000'}/api/meetings/${meetingData.meeting_id}/assign-host`,
+                                      {
+                                        method: 'POST',
+                                        headers,
+                                        credentials: 'include',
+                                        body: JSON.stringify({ userId: targetUserId, mode: 'later' })
+                                      }
+                                    )
+                                    const data = await res.json()
+                                    if (!res.ok) {
+                                      showToast(data.message || 'Failed to designate next host.', 'error')
+                                    } else {
+                                      showToast(data.message || 'Designated as next host when you leave.', 'success')
+                                      setMeetingData((prev) => prev ? {
+                                        ...prev,
+                                        assigned_host_id: targetUserId
+                                      } : null)
+                                    }
+                                  } catch {
+                                    showToast('Error designating next host.', 'error')
+                                  } finally {
+                                    setHostActionLoading(false)
+                                  }
+                                }}
+                                disabled={hostActionLoading}
+                                className="flex flex-col items-start p-2.5 bg-slate-800/70 hover:bg-slate-700/70 border border-white/10 rounded-lg text-left transition-all cursor-pointer disabled:opacity-50"
+                              >
+                                <span className="text-xs font-bold text-white">Later</span>
+                                <span className="text-[10px] text-gray-300">Transfer when you intentionally leave</span>
+                              </button>
+
+                              <button
+                                onClick={() => setSelectedHostCandidate(null)}
+                                className="text-[10px] text-gray-400 hover:text-white self-start cursor-pointer"
+                              >
+                                ← Back to participants
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              {(participants || [])
+                                .filter(p => {
+                                  const pUserId = resolveParticipantUserId(p, dbParticipants)
+                                  const origHost = String(originalHostId || currentUserId || '').trim().toLowerCase()
+                                  return pUserId && pUserId.toLowerCase() !== origHost
+                                })
+                                .map((p) => {
+                                  const pUserId = resolveParticipantUserId(p, dbParticipants)
+                                  const isCurrentlyAssigned = Boolean(assignedHostId) && Boolean(pUserId) &&
+                                    String(pUserId).trim().toLowerCase() === String(assignedHostId).trim().toLowerCase()
+                                  return (
+                                    <button
+                                      key={p.sid || p.identity || pUserId}
+                                      onClick={() => {
+                                        if (!pUserId || !isUuid(pUserId)) {
+                                          showToast('Could not resolve participant user ID (UUID).', 'error')
+                                          return
+                                        }
+                                        setSelectedHostCandidate({
+                                          userId: pUserId,
+                                          name: p.name || p.identity || pUserId
+                                        })
+                                      }}
+                                      disabled={hostActionLoading}
+                                      className="flex items-center gap-2 p-2 bg-slate-800/60 hover:bg-slate-700/60 border border-white/5 rounded-lg text-left transition-all cursor-pointer disabled:opacity-50 w-full"
+                                    >
+                                      <div className="w-6 h-6 rounded-full bg-purple-700 flex items-center justify-center text-[10px] font-bold text-white shrink-0">
+                                        {(p.name || p.identity || '?')[0].toUpperCase()}
+                                      </div>
+                                      <span className="text-xs text-white font-medium truncate">{p.name || p.identity}</span>
+                                      {isCurrentlyAssigned && (
+                                        <span className="ml-auto text-[9px] text-purple-400 shrink-0">current</span>
+                                      )}
+                                    </button>
+                                  )
+                                })}
+                              {(participants || []).filter(p => {
+                                const pUserId = resolveParticipantUserId(p, dbParticipants)
+                                const origHost = String(originalHostId || currentUserId || '').trim().toLowerCase()
+                                return pUserId && pUserId.toLowerCase() !== origHost
+                              }).length === 0 && (
+                                <p className="text-[11px] text-gray-500 italic">No other participants in the meeting.</p>
+                              )}
+                            </>
                           )}
                         </div>
                       )}
                     </div>
                   )}
+
+                  {/* ── 5. SCREEN SHARING REQUESTS — active host controls ── */}
+                  <div className="flex flex-col gap-2 border-t border-white/5 pt-3 mt-1" data-testid="security-screen-share-section">
+                    <h3 className="text-xs font-bold text-purple-300 select-none flex items-center gap-1.5">
+                      <Monitor size={13} />
+                      <span>Screen Sharing Requests ({screenSharePendingRequests.length})</span>
+                    </h3>
+
+                    {screenSharePendingRequests.length === 0 ? (
+                      <p className="text-[11px] text-gray-500 italic p-2 bg-white/2 border border-white/5 rounded-xl">
+                        No screen-sharing requests are pending.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-2">
+                        {screenSharePendingRequests.map((req) => (
+                          <div
+                            key={req.userId}
+                            className="flex flex-col gap-2 p-2.5 bg-white/2 border border-amber-500/20 rounded-xl"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-white truncate">
+                                {req.userName || req.user?.name || req.userId}
+                              </span>
+                              <span className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
+                                Pending
+                              </span>
+                            </div>
+                            {isActiveHost && (
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onApproveScreenShare?.(req.userId)}
+                                  className="flex-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-bold cursor-pointer transition-all"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRejectScreenShare?.(req.userId)}
+                                  className="flex-1 px-2.5 py-1.5 bg-red-700 hover:bg-red-600 text-white rounded-lg text-[10px] font-bold cursor-pointer transition-all"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Approved & active screen shares */}
+                    <div className="flex flex-col gap-1.5 mt-1">
+                      <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wide">
+                        Approved / Active Screen Shares ({screenShareApprovedParticipants.length})
+                      </span>
+                      {screenShareApprovedParticipants.length === 0 ? (
+                        <p className="text-[11px] text-gray-500 italic p-2 bg-white/2 border border-white/5 rounded-xl">
+                          No approved screen shares are active.
+                        </p>
+                      ) : (
+                        screenShareApprovedParticipants.map((p) => {
+                          const isActivelySharing = (tracks || []).some((t) => {
+                            const tUid = resolveParticipantUserId(t?.participant, dbParticipants)
+                            return tUid && String(tUid).toLowerCase() === String(p.userId).toLowerCase()
+                          })
+                          return (
+                            <div
+                              key={p.userId}
+                              className="flex items-center justify-between gap-2 p-2.5 bg-white/2 border border-white/5 rounded-xl"
+                            >
+                              <div className="flex flex-col min-w-0">
+                                <span className="text-xs font-semibold text-white truncate">
+                                  {p.userName || p.name || p.userId}
+                                </span>
+                                <span className="text-[10px] text-emerald-400">
+                                  {isActivelySharing ? 'Sharing now' : 'Approved'}
+                                </span>
+                              </div>
+                              {isActiveHost && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRevokeScreenShare?.(p.userId)}
+                                  className="px-2 py-1 bg-red-700 hover:bg-red-600 text-white rounded text-[10px] font-bold cursor-pointer transition-all shrink-0"
+                                >
+                                  Revoke Access
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 

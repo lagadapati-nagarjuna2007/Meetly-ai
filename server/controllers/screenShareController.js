@@ -85,10 +85,7 @@ const isUserHost = (meeting, userId) => {
   if (!meeting || !userId) return false
   const uid = String(userId).trim().toLowerCase()
   const activeHost = meeting.active_host_id || meeting.host_id
-  return (
-    (activeHost && String(activeHost).trim().toLowerCase() === uid) ||
-    (meeting.host_id && String(meeting.host_id).trim().toLowerCase() === uid)
-  )
+  return Boolean(activeHost && String(activeHost).trim().toLowerCase() === uid)
 }
 
 const lookupMeetingByCode = async (meetingCode) => {

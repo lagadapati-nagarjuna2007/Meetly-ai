@@ -1,5 +1,44 @@
 import { supabase } from '../config/supabase.js'
 import { authorizeHost } from '../utils/authHelper.js'
+import {
+  isStreamConfigured,
+  deriveStreamCallId,
+  transferStreamHostPermissions
+} from '../config/streamVideo.js'
+
+// Pluggable Stream host permission sync for testing
+let hostStreamSync = {
+  isConfigured: isStreamConfigured,
+  deriveCallId: deriveStreamCallId,
+  transferPermissions: transferStreamHostPermissions
+}
+
+export const setHostStreamSync = (overrides = {}) => {
+  hostStreamSync = { ...hostStreamSync, ...overrides }
+}
+
+export const resetHostStreamSync = () => {
+  hostStreamSync = {
+    isConfigured: isStreamConfigured,
+    deriveCallId: deriveStreamCallId,
+    transferPermissions: transferStreamHostPermissions
+  }
+}
+
+const syncStreamHostTransfer = async (meeting, previousHostId, newHostId) => {
+  if (!meeting || !newHostId || !hostStreamSync.isConfigured()) return
+  const callId = hostStreamSync.deriveCallId(meeting)
+  if (!callId) return
+  try {
+    await hostStreamSync.transferPermissions({
+      callId,
+      previousHostId,
+      newHostId
+    })
+  } catch (err) {
+    console.warn('[HostController] Stream permission sync warning:', err?.code || err?.message)
+  }
+}
 
 // UUID validation helper
 const isUuid = (val) => {
@@ -70,22 +109,21 @@ export const getHostStatus = async (req, res) => {
 
 /**
  * POST /api/meetings/:meetingId/assign-host
- * Assigns a participant as the designated backup (Assigned Host).
- * Does NOT change active_host_id.
- * Authorization: ownership — only meeting.host_id may call this.
+ * Assigns a participant as the designated host with two modes:
+ * - mode = 'immediate' (default): Transfers active_host_id immediately AND saves assigned_host_id.
+ * - mode = 'later': Saves assigned_host_id ONLY; active_host_id transfers when the current host
+ *   intentionally leaves (or after the reconnect grace period on unexpected disconnect).
  *
- * Body: { userId }
+ * Original Host always retains meeting.host_id ownership/administrative authority.
+ * Authorization: admin — Original Host or Active Host; ordinary participants rejected with 403.
  *
- * Validation:
- *  1. userId is a valid UUID.
- *  2. userId is not the Original Host.
- *  3. userId is an existing participant with status 'joined'.
- *  4. userId is currently connected to the meeting room (per roomUserSockets).
+ * Body: { userId, mode?: 'immediate' | 'later' }
  */
 export const assignHost = async (req, res) => {
   try {
     const { meetingId } = req.params
-    const { userId } = req.body
+    const { userId, mode: rawMode = 'immediate' } = req.body
+    const assignmentMode = rawMode === 'later' ? 'later' : (rawMode === 'immediate' ? 'immediate' : null)
 
     if (!meetingId) {
       return res.status(400).json({ success: false, message: 'meetingId is required.' })
@@ -93,8 +131,11 @@ export const assignHost = async (req, res) => {
     if (!userId || !isUuid(userId)) {
       return res.status(400).json({ success: false, message: 'A valid userId (UUID) is required.' })
     }
+    if (!assignmentMode) {
+      return res.status(400).json({ success: false, message: "Invalid assignment mode. Use 'immediate' or 'later'." })
+    }
 
-    // Authorization: only the Original Host (host_id) can assign
+    // Authorization: Original Host or Active Host (ordinary participants rejected)
     const auth = await authorizeHost(meetingId, req.user.id, 'admin')
     if (!auth.passed) {
       return res.status(auth.status).json({
@@ -147,54 +188,69 @@ export const assignHost = async (req, res) => {
       })
     }
 
-    // Update: set BOTH assigned_host_id AND active_host_id immediately.
-    // Assigning a host is an IMMEDIATE Active Host transfer — do not wait for Original Host to leave.
+    const previousActiveHostId = meeting.active_host_id || meeting.host_id
+    const nextActiveHostId = assignmentMode === 'immediate' ? userId : previousActiveHostId
+    const updatePayload = {
+      assigned_host_id: userId,
+      updated_at: new Date().toISOString()
+    }
+    if (assignmentMode === 'immediate') {
+      updatePayload.active_host_id = userId
+    }
+
     const { error: updateErr } = await supabase
       .from('meetings')
-      .update({
-        assigned_host_id: userId,
-        active_host_id: userId,
-        updated_at: new Date().toISOString()
-      })
+      .update(updatePayload)
       .eq('meeting_id', meeting.meeting_id)
 
     if (updateErr) throw updateErr
 
+    // Sync Stream Video host permissions immediately when mode='immediate' (non-blocking)
+    if (assignmentMode === 'immediate') {
+      await syncStreamHostTransfer(meeting, previousActiveHostId, userId)
+    }
+
     // Fetch names for socket payload
-    const [assignedHostName, originalHostName] = await Promise.all([
+    const [assignedHostName, originalHostName, activeHostName] = await Promise.all([
       getUserName(userId),
-      getUserName(meeting.host_id)
+      getUserName(meeting.host_id),
+      assignmentMode === 'immediate' ? getUserName(userId) : getUserName(nextActiveHostId)
     ])
 
     const io = req.app.get('io')
     if (io) {
-      // Emit host_assigned so all clients know the designated backup changed
       io.to(meeting.room_name).emit('host_assigned', {
         originalHostId: meeting.host_id,
         originalHostName: originalHostName || null,
         assignedHostId: userId,
         assignedHostName: assignedHostName || userId,
-        activeHostId: userId,
-        activeHostName: assignedHostName || userId
+        activeHostId: nextActiveHostId,
+        activeHostName: activeHostName || nextActiveHostId,
+        assignmentMode
       })
 
-      // Emit active_host_changed so all clients immediately switch Active Host controls
-      io.to(meeting.room_name).emit('active_host_changed', {
-        originalHostId: meeting.host_id,
-        assignedHostId: userId,
-        activeHostId: userId,
-        activeHostName: assignedHostName || userId
-      })
+      if (assignmentMode === 'immediate') {
+        io.to(meeting.room_name).emit('active_host_changed', {
+          originalHostId: meeting.host_id,
+          assignedHostId: userId,
+          activeHostId: userId,
+          activeHostName: assignedHostName || userId,
+          reason: 'immediate_transfer'
+        })
+      }
     }
 
-    console.log(`[HostController] assignHost: meeting=${meeting.meeting_id} assignedHost=${userId} activeHost=${userId} (assigned by originalHost=${req.user.id}). IMMEDIATE active host transfer.`)
+    console.log(`[HostController] assignHost: meeting=${meeting.meeting_id} mode=${assignmentMode} assignedHost=${userId} activeHost=${nextActiveHostId} (by user=${req.user.id}).`)
 
     return res.status(200).json({
       success: true,
-      message: `${assignedHostName || userId} is now the Active Host.`,
+      assignment_mode: assignmentMode,
+      message: assignmentMode === 'immediate'
+        ? `${assignedHostName || userId} is now the Active Host.`
+        : `${assignedHostName || userId} has been designated as the next host when you leave.`,
       assigned_host_id: userId,
       assigned_host_name: assignedHostName,
-      active_host_id: userId
+      active_host_id: nextActiveHostId
     })
   } catch (err) {
     console.error('[HostController] assignHost error:', err)
@@ -256,6 +312,11 @@ export const removeAssignedHost = async (req, res) => {
     if (updateErr) throw updateErr
 
     const newActiveHostId = assignedWasActive ? meeting.host_id : meeting.active_host_id
+
+    if (assignedWasActive) {
+      await syncStreamHostTransfer(meeting, meeting.assigned_host_id, meeting.host_id)
+    }
+
     const io = req.app.get('io')
     if (io) {
       const [newActiveHostName, originalHostName] = await Promise.all([
