@@ -6,6 +6,22 @@ import { sendOtpEmail } from '../services/emailService.js'
 import { checkLockout, recordFailedLogin, resetLockout, normalizeEmail } from '../services/authLockout.service.js'
 
 const JWT_EXPIRATION = 24 * 60 * 60 * 1000 // 24 hours in milliseconds
+export const FORGOT_PASSWORD_GENERIC_MESSAGE =
+  'If an account exists for this email, password reset instructions will be sent.'
+
+// Authoritative dependencies for password reset (configurable for test isolation)
+let dbClient = supabase
+let sendEmailFn = sendOtpEmail
+
+export const setAuthDependencies = ({ db, sendOtpEmail: emailFn } = {}) => {
+  if (db) dbClient = db
+  if (emailFn) sendEmailFn = emailFn
+}
+
+export const resetAuthDependencies = () => {
+  dbClient = supabase
+  sendEmailFn = sendOtpEmail
+}
 
 // Helper to get environment-specific cookie configuration
 const getCookieConfig = () => {
@@ -335,14 +351,14 @@ export const forgotPassword = async (req, res) => {
   try {
     const { email } = req.body
 
-    if (!email) {
+    if (!email || typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ message: 'Email address is required.' })
     }
 
-    const emailLower = email.toLowerCase()
+    const emailLower = normalizeEmail(email)
 
     // Verify user exists
-    const { data: user, error: fetchErr } = await supabase
+    const { data: user, error: fetchErr } = await dbClient
       .from('users')
       .select('id, full_name')
       .eq('email', emailLower)
@@ -351,7 +367,9 @@ export const forgotPassword = async (req, res) => {
     if (fetchErr) throw fetchErr
 
     if (!user) {
-      return res.status(400).json({ message: 'No account registered with this email.' })
+      // Perform dummy bcrypt work to reduce local CPU timing differences without writing to DB or sending email
+      await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10)
+      return res.status(200).json({ message: FORGOT_PASSWORD_GENERIC_MESSAGE })
     }
 
     // Generate OTP and hash it
@@ -360,10 +378,10 @@ export const forgotPassword = async (req, res) => {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
 
     // Clean up existing recovery records for this email
-    await supabase.from('otp_verifications').delete().eq('email', emailLower)
+    await dbClient.from('otp_verifications').delete().eq('email', emailLower)
 
     // Save temporary reset record (password_hash is empty for recovery logs)
-    const { error: insertErr } = await supabase
+    const { error: insertErr } = await dbClient
       .from('otp_verifications')
       .insert([
         {
@@ -378,10 +396,14 @@ export const forgotPassword = async (req, res) => {
 
     if (insertErr) throw insertErr
 
-    // Send email
-    await sendOtpEmail(emailLower, user.full_name, otp, true)
+    // Send email without leaking delivery errors / account existence to the caller
+    try {
+      await sendEmailFn(emailLower, user.full_name, otp, true)
+    } catch (emailErr) {
+      console.error('Forgot password email delivery error:', emailErr?.message || emailErr)
+    }
 
-    return res.status(200).json({ message: 'Verification code sent to your email.' })
+    return res.status(200).json({ message: FORGOT_PASSWORD_GENERIC_MESSAGE })
   } catch (err) {
     console.error('Forgot password error:', err)
     return res.status(500).json({ message: 'Server error while processing password reset request.' })
@@ -397,18 +419,18 @@ export const resetPassword = async (req, res) => {
       return res.status(400).json({ message: 'All fields are required.' })
     }
 
-    const emailLower = email.toLowerCase()
+    const emailLower = normalizeEmail(email)
 
     // 1. Delete expired OTP records for this email
     const now = new Date().toISOString()
-    await supabase
+    await dbClient
       .from('otp_verifications')
       .delete()
       .eq('email', emailLower)
       .lt('expires_at', now)
 
     // 2. Fetch active verification record
-    const { data: verificationRecord, error: fetchErr } = await supabase
+    const { data: verificationRecord, error: fetchErr } = await dbClient
       .from('otp_verifications')
       .select('*')
       .eq('email', emailLower)
@@ -422,7 +444,7 @@ export const resetPassword = async (req, res) => {
 
     // 3. Check attempts
     if (verificationRecord.verification_attempts >= 5) {
-      await supabase.from('otp_verifications').delete().eq('email', emailLower)
+      await dbClient.from('otp_verifications').delete().eq('email', emailLower)
       return res.status(400).json({ message: 'Too many failed verification attempts. Please try again.' })
     }
 
@@ -431,7 +453,7 @@ export const resetPassword = async (req, res) => {
 
     if (!isMatch) {
       const newAttempts = verificationRecord.verification_attempts + 1
-      await supabase
+      await dbClient
         .from('otp_verifications')
         .update({ verification_attempts: newAttempts })
         .eq('id', verificationRecord.id)
@@ -441,7 +463,7 @@ export const resetPassword = async (req, res) => {
 
     // 5. Update user password
     const newPasswordHash = await bcrypt.hash(newPassword, 10)
-    const { error: updateErr } = await supabase
+    const { error: updateErr } = await dbClient
       .from('users')
       .update({ password_hash: newPasswordHash, updated_at: now })
       .eq('email', emailLower)
@@ -449,7 +471,7 @@ export const resetPassword = async (req, res) => {
     if (updateErr) throw updateErr
 
     // 6. Delete OTP verification record
-    await supabase.from('otp_verifications').delete().eq('email', emailLower)
+    await dbClient.from('otp_verifications').delete().eq('email', emailLower)
 
     // 7. Reset any lockout streak for this account
     await resetLockout(emailLower)

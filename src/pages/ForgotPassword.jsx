@@ -26,7 +26,7 @@ export default function ForgotPassword() {
     try {
       const success = await forgotPassword(email)
       if (success) {
-        showToast('Password recovery code sent to your email!', 'success')
+        showToast('If an account exists for this email, password reset instructions will be sent.', 'success')
         navigate(`/reset-password?email=${encodeURIComponent(email)}`)
       }
     } catch (err) {
