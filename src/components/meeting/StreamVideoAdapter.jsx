@@ -92,8 +92,8 @@ export function StreamVideoInner({
   const callingState = useCallCallingState()
   const rawLocalParticipant = useLocalParticipant()
   const rawRemoteParticipants = useRemoteParticipants()
-  const ownCapabilities = typeof useOwnCapabilities === 'function' ? useOwnCapabilities() : null
-  const micState = typeof useMicrophoneState === 'function' ? useMicrophoneState() : null
+  const ownCapabilities = useOwnCapabilities()
+  const micState = useMicrophoneState()
   const wasMutedByHostRef = useRef(false)
 
   const isMountedRef = useRef(true)
