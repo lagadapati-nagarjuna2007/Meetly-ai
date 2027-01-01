@@ -47,7 +47,7 @@ export const signup = async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 10)
 
     // Generate random 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString()
+    const otp = crypto.randomInt(100000, 1000000).toString()
 
     // Hash the OTP before saving
     const otpHash = await bcrypt.hash(otp, 10)
@@ -195,7 +195,7 @@ export const resendOtp = async (req, res) => {
     }
 
     // Generate new OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString()
+    const otp = crypto.randomInt(100000, 1000000).toString()
     const otpHash = await bcrypt.hash(otp, 10)
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
 
@@ -355,7 +355,7 @@ export const forgotPassword = async (req, res) => {
     }
 
     // Generate OTP and hash it
-    const otp = Math.floor(100000 + Math.random() * 900000).toString()
+    const otp = crypto.randomInt(100000, 1000000).toString()
     const otpHash = await bcrypt.hash(otp, 10)
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()
 

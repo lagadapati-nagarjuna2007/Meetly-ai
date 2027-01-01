@@ -270,7 +270,7 @@ const generateUniqueMeetingCode = async () => {
   while (attempts < 10) {
     let code = ''
     for (let i = 0; i < 8; i++) {
-      code += chars.charAt(Math.floor(Math.random() * chars.length))
+      code += chars.charAt(crypto.randomInt(0, chars.length))
     }
     const { data: existing } = await supabase
       .from('meetings')
